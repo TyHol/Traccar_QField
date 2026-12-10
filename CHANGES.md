@@ -45,7 +45,14 @@ Summary of improvements made to `main.qml` for potential merge back into the mai
   apart, repeating only with more devices than that. Before, the colour came from the name alone, so two
   devices could look alike, and every device with an old fix was the same grey. An old fix now keeps its
   device's colour, with the marker's centre and label grey. The QGIS plugin uses the same colours.
-- Tests: 184 checks.
+- **A second point for the same name stays where you put it.** Traccar accepts a point at once but holds it
+  about 3 seconds before storing it, so the refresh in between still had the first spot and the marker
+  went back there until the next one. Now the new spot stays, greyed out, and the old marker is hidden,
+  until Traccar has the point; "(sending…)" shows only for a moment. If the point is refused, or Traccar
+  doesn't show it within half a minute (a message says so), the old marker comes back.
+- **A late Live reply can't move a marker back.** On a weak connection, the answer to an older update that
+  arrives after a newer one is now ignored.
+- Tests: 197 checks.
 
 # v0.7.2 — Save geofences, safer sending, Live by default
 

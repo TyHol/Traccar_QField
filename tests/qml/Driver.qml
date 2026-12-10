@@ -199,6 +199,10 @@ ApplicationWindow {
     // The confirmation dialog (Move it / Delete…) when it's showing, else undefined
     function confirmDlg() { return opened().filter(function(o) { return o.okText !== undefined })[0] }
     function sendDlg() { return opened().filter(function(o) { return o.nameText !== undefined })[0] }
+    function pendingOf(name) { return plugin.pendingPoints.filter(function(m) { return m.name === name }) }
+    function markerAt(name, lat) {      // this device's marker is there
+        return plugin.overlayModel.some(function(m) { return m.name === name && Math.abs(m.lat - lat) < 1e-6 })
+    }
     function gf(name) { return plugin.geofences.filter(function(g) { return g.name === name })[0] }
     function saved(name) { var g = gf(name); return g !== undefined && !g.pending }   // Traccar's copy
     function wktGeom(wkt) { return { wkt: wkt, asWkt: function(p) { return wkt } } }
@@ -222,6 +226,13 @@ ApplicationWindow {
         }
         return null
     }
+    // The device markers / points being sent drawn on the map (prop: "isMarker" / "isPending")
+    function drawn(prop) {
+        var out = [], kids = childByName(canvas, "deviceCard").parent.children
+        for (var i = 0; i < kids.length; i++) if (kids[i][prop] === true && kids[i].visible) out.push(kids[i])
+        return out
+    }
+    function markerDrawn(name) { return drawn("isMarker").some(function(k) { return k.d.name === name }) }
     // The track lines drawn on the map
     function trackLines() {
         var out = [], kids = childByName(canvas, "deviceCard").parent.children
@@ -913,6 +924,7 @@ ApplicationWindow {
             var c = confirmDlg()
             check("moving a device not added from QGIS / QField asks first",
                   c.okText === "Move it" && c.text.indexOf("Phone A") >= 0 && c.text.indexOf("real tracker") >= 0, c.text)
+            check("…its marker stays meanwhile", markerDrawn("Phone A"))
             c.onCancel(); c.onCancel = null; c.close()                 // Cancel
             sleep(300)
         },
@@ -943,6 +955,69 @@ ApplicationWindow {
             check("…its stand-in gone after the refresh (the real marker is there)",
                   !plugin.pendingPoints.some(function(m) { return m.name === "Clue 4" })
                   && plugin.overlayModel.some(function(m) { return m.name === "Clue 4" }))
+            // ── a second point for the same name; Traccar answers at once, but stores it 3 s later ──
+            httpGet("/test/slow?store=3")
+            sleep(200)
+        },
+        function() {
+            L.lost = false; L.both = false; L.labels = []
+            check("first point's marker drawn", markerDrawn("Clue 4"))
+            plugin.sendPoint("Clue 4", -6.335, 53.367)
+            waitFor("second point of a name: its marker moves there", function() {
+                var there = markerAt("Clue 4", 53.367), p = pendingOf("Clue 4")[0]
+                if (!there && !p) L.lost = true
+                if (p) {
+                    var text = drawn("isPending").map(function(k) { return k.label }).join()
+                    if (L.labels.indexOf(text) < 0) L.labels.push(text)
+                    if (p.uid !== "" && markerDrawn("Clue 4")) L.both = true
+                    if (p.uid !== "" && L.labels.length === 1 && !L.shot) { L.shot = true; shot(canvas, "sending1") }
+                    if (L.labels.length === 2 && L.shot !== 2) { L.shot = 2; shot(canvas, "sending2") }
+                }
+                return there
+            }, 12000)
+        },
+        function() {
+            check("second point of a name: shown all along (not back at the first one) until its marker is there",
+                  markerAt("Clue 4", 53.367) && !L.lost)
+            check("…then its stand-in goes", pendingOf("Clue 4").length === 0)
+            check("…meanwhile the old marker is hidden", !L.both && markerDrawn("Clue 4"))
+            check("…and '(sending…)' shows only briefly",
+                  JSON.stringify(L.labels) === JSON.stringify(["Clue 4 (sending…)", "Clue 4"]), JSON.stringify(L.labels))
+            shot(canvas, "sending3")
+            httpGet("/test/slow?store=-1")
+            sleep(200)
+        },
+        function() {
+            plugin.selectedId = L.clueId
+            check("(its card shows)", childByName(canvas, "deviceCard").visible)
+            plugin.sendPoint("Clue 4", -6.325, 53.368)     // …and one that Traccar never keeps
+            waitFor("accepted", function() { return pendingOf("Clue 4").some(function(m) { return m.confirmed > 0 }) })
+        },
+        function() {
+            check("the old marker can't be seen or tapped while a point is being sent to its device, nor its card",
+                  !markerDrawn("Clue 4") && !childByName(canvas, "deviceCard").visible
+                  && plugin._deviceAt(canvas.mapSettings.coordinateToScreen({ x: -6.335, y: 53.367 })) === "")
+            for (var i = 0; i < 20; i++) plugin._pendingTick()
+            check("…if it doesn't arrive, the old marker and card are back",
+                  markerDrawn("Clue 4") && childByName(canvas, "deviceCard").visible
+                  && plugin._deviceAt(canvas.mapSettings.coordinateToScreen({ x: -6.335, y: 53.367 })) === L.clueId)
+            plugin.selectedId = ""
+            check("a point Traccar doesn't keep: its stand-in goes in the end, and says so",
+                  pendingOf("Clue 4").length === 0 && toasts[toasts.length - 1].indexOf("isn't showing") >= 0,
+                  toasts[toasts.length - 1])
+            sleep(500)
+        },
+        // ── two Live updates on the way at once (weak signal): an older reply arriving last is ignored ──
+        function() { httpGet("/test/slow?reply=1.5"); sleep(200) },
+        function() { plugin.pollLive(); sleep(400) },
+        function() { httpGet("/test/addfix?dev=" + L.clueId); sleep(200) },
+        function() {
+            plugin.pollLive()
+            waitFor("newer fix shown", function() { return markerAt("Clue 4", 53.365) })
+        },
+        function() { sleep(2000) },
+        function() {
+            check("a Live reply that arrives after a newer one is ignored", markerAt("Clue 4", 53.365))
             L.keepSendUrl = cfg.sendUrl
             cfg.sendUrl = serverUrl + "/nope/"         // not an OsmAnd port: the fix is refused
             plugin.sendPoint("Clue 4", -6.307, 53.364)     // a point added from QField: moves without asking
@@ -952,6 +1027,7 @@ ApplicationWindow {
                 return !plugin.pendingPoints.some(function(m) { return m.name === "Clue 4" }) })
         },
         function() {
+            check("refused point: the old marker is back", markerDrawn("Clue 4"))
             plugin.sendPoint("Clue 6", -6.306, 53.363)     // new: a device is added, then its fix refused
             waitFor("refused new point's marker gone", function() {
                 return !plugin.pendingPoints.some(function(m) { return m.name === "Clue 6" }) })
@@ -981,7 +1057,13 @@ ApplicationWindow {
             toolbarRow.children[0].clicked()        // draw the lists with geofences and a sent point
             sleep(200)
         },
+        function() { httpGet("/test/slow?store=3"); sleep(200) },
         function() {
+            plugin.sendPoint("Clue 4", -6.301, 53.366)     // deleted before Traccar has stored this one
+            waitFor("accepted", function() { return pendingOf("Clue 4").some(function(m) { return m.confirmed > 0 }) })
+        },
+        function() {
+            httpGet("/test/slow")
             opened()[0].close()
             plugin.deleteSentPoint(L.clueId)
             plugin.deleteSentPoint("1")             // not a sent point: refused
@@ -993,6 +1075,7 @@ ApplicationWindow {
         function() {
             check("sent point deleted from Traccar; other devices never",
                   serverState.devices.length === 3 && serverState.devices.some(function(x) { return x.id === 1 }))
+            check("…with the stand-in of one still being sent to it", pendingOf("Clue 4").length === 0)
             plugin.deleteGeofence(7)
             waitFor("geofence deleted", function() { return gf("Lake sector") === undefined })
         },

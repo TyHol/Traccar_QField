@@ -18,6 +18,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -79,6 +80,10 @@ GEOFENCES = [   # one made in Traccar (own colour), one sent from QGIS before
 OSMAND = []     # fixes received on the OsmAnd port
 CALLS = {"route": 0, "per_device": 0}           # how the plugin asked for a window's fixes
 DOWN = {"all": False, "route": False, "devices": set()}   # out of coverage: every / the route / these devices' requests fail
+
+# Seconds until a sent point is stored, after the reply (Traccar holds new fixes about 3 s; -1: never), and
+# that the next /api/positions reply is held back
+SLOW = {"store": 0.0, "reply": 0.0}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -151,8 +156,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400)
             t = datetime.fromtimestamp(int(q["timestamp"][0]), timezone.utc)
             OSMAND.append(q)
-            POS[d["id"]].append(_fix(d["id"], t, float(q["lon"][0]), float(q["lat"][0]), len(POS[d["id"]])))
+
+            def store():
+                if d in DEVICES:                        # (not deleted meanwhile)
+                    POS[d["id"]].append(_fix(d["id"], t, float(q["lon"][0]), float(q["lat"][0]), len(POS[d["id"]])))
+            if SLOW["store"] == 0:
+                store()
+            elif SLOW["store"] > 0:
+                threading.Timer(SLOW["store"], store).start()
             return self._send(200)
+        if u.path == "/test/slow":                      # test hook: ?store=3 / ?reply=1.5 — none: quick again
+            SLOW.update(store=float(q.get("store", ["0"])[0]), reply=float(q.get("reply", ["0"])[0]))
+            return self._send(200, {})
         if u.path == "/test/down":                      # test hook: ?all=1 / ?route=1&devices=1,2 — none: back up
             DOWN.update(all="all" in q, route="route" in q,
                         devices={int(x) for x in q.get("devices", [""])[0].split(",") if x})
@@ -190,7 +205,9 @@ class Handler(BaseHTTPRequestHandler):
             frm, to = _p(q["from"][0]), _p(q["to"][0])
             return self._send(200, [p for p in POS.get(d, []) if frm <= _p(p["fixTime"]) <= to])
         if u.path == "/api/positions":
-            return self._send(200, [v[-1] for v in POS.values() if v])
+            body, pause, SLOW["reply"] = [v[-1] for v in POS.values() if v], SLOW["reply"], 0.0
+            time.sleep(pause)
+            return self._send(200, body)
         self._send(404)
 
 

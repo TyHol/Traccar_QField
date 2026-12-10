@@ -134,6 +134,8 @@ Item {
     property var    trackModel:   []      // track lines (decimated for drawing)
     property bool   loading:      false
     property double loadStarted:  0
+    property int    pollAsked:    0       // Live updates asked for so far…
+    property int    pollShown:    0       // …and the newest one shown: the reply to an older one is ignored
     property int    loadGen:      0       // bumped by every load; late replies from older loads are ignored
     property var    prevWin:      null    // {win, tracks, latest} before a reload: shown again if it fails
     property bool   reloadPending: false  // a full load failed: Live tries it again instead of an update
@@ -152,7 +154,9 @@ Item {
     property var    geofences:    []      // Traccar geofences: {id, name, area, mine, raw, color, kind, coords, radius}
     property string drawMode:     ""      // "" or what a map tap adds: "point", "circle", "area", "line"
     property var    drawPts:      []      // corners tapped so far, {lon, lat}
-    property var    pendingPoints: []     // points just sent: {key, name, lon, lat, confirmed} — drawn until a refresh
+    property var    pendingPoints: []     // points just sent, drawn until a refresh has them: {key, name, lon, lat,
+                                          // since (ms), confirmed (when Traccar accepted it, ms; 0: not yet), tries,
+                                          // uid, t (fix time, s)}
     property int    pendingSeq:   0
     // Auto-save: the points layer (name, object); how far back its fixes were read (UTC ms); devId → {second: true}
     property var    autoSaved:    ({ layer: "", lyr: null, since: 0, devs: {} })
@@ -195,6 +199,30 @@ Item {
                 font.pixelSize: model.isHeader ? 11 : 14
                 leftPadding: model.isHeader ? 4 : 8
                 elide: Text.ElideRight
+            }
+        }
+    }
+
+    // ── A device's marker on the map ──────────────────────────────────────
+    component MarkerDisc: Item {
+        id: disc
+        property color ring
+        property color inner: ring
+        Rectangle {                             // dark edge, like its track's
+            width: 24; height: 24; radius: 12
+            anchors.centerIn: parent
+            color: "#CC000000"
+        }
+        Rectangle {
+            width: 20; height: 20; radius: 10
+            anchors.centerIn: parent
+            color:        "white"
+            border.color: disc.ring
+            border.width: 4
+            Rectangle {
+                width: 8; height: 8; radius: 4
+                anchors.centerIn: parent
+                color: disc.inner
             }
         }
     }
@@ -793,30 +821,30 @@ Item {
             }
         }
 
-        // ── Points just sent: a dashed ring and "name (sending…)" until a refresh ──
+        // ── Points just sent: greyed out until a refresh has them, "(sending…)" for a moment ──
         Repeater {
-            model: plugin.pendingPoints
+            model: plugin.pendingShown
             delegate: Item {
                 id: pend
+                property bool isPending: true
+                property alias label: pendLabel.text
+                property bool brief: Date.now() - modelData.since < plugin.sendingMs
+                Timer {
+                    running: pend.brief
+                    interval: Math.max(1, modelData.since + plugin.sendingMs - Date.now())
+                    onTriggered: pend.brief = false
+                }
                 property var   mp: { plugin.crsTick; return plugin._toMapPoint(modelData.lon, modelData.lat) }
                 property point sp: { plugin.mapTick; return plugin.mapCanvas.mapSettings.coordinateToScreen(mp) }
-                property color c:  plugin._deviceColor(modelData.name)
                 x: sp.x
                 y: sp.y
                 width: 0; height: 0
-                Shape {
-                    x: -11; y: -11
-                    width: 22; height: 22
-                    ShapePath {
-                        strokeColor: pend.c
-                        strokeWidth: 3
-                        strokeStyle: ShapePath.DashLine
-                        dashPattern: [2, 2]
-                        fillColor:   Qt.rgba(pend.c.r, pend.c.g, pend.c.b, 0.35)
-                        PathAngleArc { centerX: 11; centerY: 11; radiusX: 9; radiusY: 9; startAngle: 0; sweepAngle: 360 }
-                    }
+                MarkerDisc {
+                    opacity: 0.5
+                    ring: plugin.colorOfId[plugin._idOfUid(modelData.uid)] || plugin._deviceColor(modelData.name)
                 }
                 Rectangle {
+                    visible: pend.brief || cfg.showLabels
                     anchors.horizontalCenter: parent.horizontalCenter
                     y:      -32
                     width:  pendLabel.contentWidth + 6
@@ -826,11 +854,10 @@ Item {
                     Label {
                         id: pendLabel
                         anchors.centerIn: parent
-                        text:           modelData.name + " (sending…)"
+                        text:           modelData.name + (pend.brief ? " (sending…)" : "")
                         font.pixelSize: 11
                         font.bold:      true
-                        font.italic:    true
-                        color:          pend.c
+                        color:          Qt.darker(plugin.staleColor, 1.6)
                     }
                 }
             }
@@ -871,7 +898,9 @@ Item {
             model: cfg.showMarkers ? plugin.overlayModel : []
             delegate: Item {
                 id: marker
+                property bool  isMarker: true
                 property var   d:  modelData
+                visible: !plugin.movingIds[d.id]
                 property var   mp: { plugin.crsTick; return plugin._toMapPoint(d.lon, d.lat) }
                 property point sp: { plugin.mapTick; return plugin.mapCanvas.mapSettings.coordinateToScreen(mp) }
                 property color c:  d.color
@@ -907,23 +936,7 @@ Item {
                     border.width: 1
                 }
 
-                Rectangle {                             // dark edge, like its track's
-                    width: 24; height: 24; radius: 12
-                    anchors.centerIn: parent
-                    color: "#CC000000"
-                }
-                Rectangle {
-                    width: 20; height: 20; radius: 10
-                    anchors.centerIn: parent
-                    color:        "white"
-                    border.color: marker.c
-                    border.width: 4
-                    Rectangle {
-                        width: 8; height: 8; radius: 4
-                        anchors.centerIn: parent
-                        color: marker.inner
-                    }
-                }
+                MarkerDisc { ring: marker.c; inner: marker.inner }
 
                 Rectangle {
                     visible: cfg.showLabels && !marker.selected         // (the card has its name)
@@ -963,7 +976,7 @@ Item {
             property point sp: { plugin.mapTick; return mp ? plugin.mapCanvas.mapSettings.coordinateToScreen(mp) : Qt.point(0, 0) }
             property string info: { plugin.ageTick; return d ? plugin._cardInfo(d) : "" }
             property bool  above: sp.y - 28 - height > plugin.cardTop
-            visible: d !== null && plugin.drawMode === ""
+            visible: d !== null && plugin.drawMode === "" && !plugin.movingIds[d.id]
                      && sp.x >= 0 && sp.y >= 0 && sp.x <= overlayLayer.width && sp.y <= overlayLayer.height
             // between QField's buttons down both edges of the map
             width:  Math.min(overlayLayer.width - 2 * plugin.cardSide, cardText.implicitWidth + 20)
@@ -1038,6 +1051,7 @@ Item {
         var ms = plugin.mapCanvas.mapSettings
         for (var i = plugin.overlayModel.length - 1; i >= 0; i--) {
             var d = plugin.overlayModel[i]
+            if (plugin.movingIds[d.id]) continue
             var s = ms.coordinateToScreen(_toMapPoint(d.lon, d.lat))
             if (Math.abs(point.x - s.x) <= 24 && Math.abs(point.y - s.y) <= 24) return d.id
         }
@@ -1456,6 +1470,7 @@ Item {
         var info = plugin.deviceInfo[devId] || {}
         if (String(info.uniqueId || "").indexOf(sentPointPrefix) !== 0) return
         _send("DELETE", "/api/devices/" + devId, null, function() {
+            plugin.pendingPoints = plugin.pendingPoints.filter(function(m) { return m.uid !== info.uniqueId })
             var d = {}, t = {}, l = {}
             for (var k in plugin.deviceInfo) if (String(k) !== String(devId)) d[k] = plugin.deviceInfo[k]
             for (var k2 in plugin.tracks)    if (k2 !== String(devId)) t[k2] = plugin.tracks[k2]
@@ -1535,6 +1550,7 @@ Item {
         var t = Math.floor(Date.now() / 1000)
         var key = _addPending(name, lon, lat)
         var fix = function(uid, createdId) {
+            _updatePending(key, { uid: uid, t: t })
             var url = base + (base.indexOf("?") >= 0 ? "&" : "?") + "id=" + encodeURIComponent(uid)
                       + "&lat=" + lat.toFixed(7) + "&lon=" + lon.toFixed(7) + "&timestamp=" + t + "&valid=true"
             var xhr = new XMLHttpRequest()
@@ -1589,9 +1605,9 @@ Item {
         }, function(msg) { _dropPending(key); mainWindow.displayToast("Send point needs your Traccar login: " + msg) })
     }
 
-    // Every 2 s after Traccar accepted a point: refresh until the real device is shown (the refresh
+    // Every 2 s after Traccar accepted a point: refresh until the real device is shown there (the refresh
     // drops the stand-in). In a fixed past window, or with nothing loaded, it can't be shown: drop it
-    // now. Gives up after 5 tries.
+    // now. Gives up after 15 tries.
     Timer { id: pendingTimer; interval: 2000; repeat: true; onTriggered: plugin._pendingTick() }
     function _pendingTick() {
         var done = plugin.pendingPoints.filter(function(m) { return m.confirmed > 0 })
@@ -1603,31 +1619,62 @@ Item {
             return
         }
         plugin.pendingPoints = plugin.pendingPoints.map(function(m) {
-            return m.confirmed > 0 ? { key: m.key, name: m.name, lon: m.lon, lat: m.lat, confirmed: m.confirmed,
-                                       tries: (m.tries || 0) + 1 } : m
-        }).filter(function(m) { return !(m.tries > 5) })
+            return m.confirmed > 0 ? Object.assign({}, m, { tries: m.tries + 1 }) : m
+        }).filter(function(m) {
+            if (m.tries > 15) mainWindow.displayToast("'" + m.name + "' was sent, but Traccar isn't showing it yet")
+            return m.tries <= 15
+        })
         if (!plugin.loading) pollLive()
     }
 
-    // ── Points being sent: shown at once, until a refresh after Traccar accepted them ──
+    // ── Points being sent: shown at once, until a refresh has the real device there ──
     function _addPending(name, lon, lat) {
         plugin.pendingSeq++
         plugin.pendingPoints = plugin.pendingPoints.concat([{ key: plugin.pendingSeq, name: name, lon: lon, lat: lat,
-                                                              confirmed: 0 }])
+                                                              since: Date.now(), confirmed: 0, tries: 0, uid: "", t: 0 }])
         return plugin.pendingSeq
     }
     function _dropPending(key) {
         plugin.pendingPoints = plugin.pendingPoints.filter(function(m) { return m.key !== key })
     }
+    function _updatePending(key, changes) {
+        plugin.pendingPoints = plugin.pendingPoints.map(function(m) { return m.key === key ? Object.assign({}, m, changes) : m })
+    }
+    // Traccar accepted it
     function _confirmPending(key) {
-        plugin.pendingPoints = plugin.pendingPoints.map(function(m) {
-            return m.key === key ? { key: m.key, name: m.name, lon: m.lon, lat: m.lat, confirmed: Date.now(), tries: 0 } : m })
+        _updatePending(key, { confirmed: Date.now() })
         pendingTimer.start()
     }
-    // A refresh that started after Traccar accepted a point shows the real device: drop its stand-in
-    function _settlePending(fetchStarted) {
-        var keep = plugin.pendingPoints.filter(function(m) { return m.confirmed === 0 || m.confirmed > fetchStarted })
+    // After a refresh: drop the stand-ins of the points it has
+    function _settlePending() {
+        var keep = plugin.pendingPoints.filter(function(m) { return m.confirmed === 0 || !_arrived(m) })
         if (keep.length !== plugin.pendingPoints.length) plugin.pendingPoints = keep
+    }
+    // Is the device at the sent spot now, or has it a fix as new? Traccar accepts a point at once but holds
+    // it a few seconds (3 by default, to put fixes in order): until then a refresh has the device's old spot.
+    function _arrived(m) {
+        var p = plugin.latest[_idOfUid(m.uid)]
+        return p !== undefined
+               && (new Date(p.fixTime).getTime() >= m.t * 1000
+                   || (Math.abs(p.latitude - m.lat) < 1e-6 && Math.abs(p.longitude - m.lon) < 1e-6))
+    }
+    // The device (id) with this identifier, or ""
+    function _idOfUid(uid) {
+        for (var id in plugin.deviceInfo) if (uid !== "" && plugin.deviceInfo[id].uniqueId === uid) return id
+        return ""
+    }
+    readonly property int sendingMs: 2500           // how long a point being sent says "(sending…)"
+    // The points being sent to show: the last one for each name
+    readonly property var pendingShown: plugin.pendingPoints.filter(function(m, i, all) {
+        return !all.slice(i + 1).some(function(n) { return n.name.toLowerCase() === m.name.toLowerCase() })
+    })
+    // The devices (id → true) a point is being sent to: their old markers are hidden until it has arrived,
+    // or failed. Not in a past window, where the point won't show.
+    readonly property var movingIds: {
+        var out = {}
+        if (plugin.win !== null && plugin.win.moving)
+            plugin.pendingPoints.forEach(function(m) { out[_idOfUid(m.uid)] = true })
+        return out
     }
 
     // ── Drawing on the map: tap to place a point / circle centre, or corners ──
@@ -3893,7 +3940,6 @@ Item {
         var w = _computeWindow()
         if (w.error) { plugin.statusMsg = w.error; plugin.loading = false; return }
         var gen = ++plugin.loadGen
-        var started = Date.now()
         plugin.statusMsg   = "Loading…"
         plugin.loading     = true
         plugin.loadStarted = Date.now()
@@ -3947,7 +3993,7 @@ Item {
                     plugin.catchUp     = failed.length > 0 ? { fromMs: fromMs, ids: failed } : null
                     plugin.lastFetched = Qt.formatTime(new Date(), "HH:mm:ss")
                     _rebuildAll()
-                    _settlePending(started)
+                    _settlePending()
                     // a new window / Refresh: rewrite every track (but not one kept from before)
                     var upto = {}
                     failed.forEach(function(d) { if (plugin.autoTrackUpto[d] !== undefined) upto[d] = plugin.autoTrackUpto[d] })
@@ -4071,7 +4117,7 @@ Item {
         if (!plugin.win.moving) return
 
         var gen   = plugin.loadGen
-        var started = Date.now()
+        var asked = ++plugin.pollAsked
         var stale = function() { return gen !== plugin.loadGen || plugin.loading || plugin.win === null }
         var onErr = function(msg) {
             if (stale()) return
@@ -4084,6 +4130,8 @@ Item {
             plugin.deviceInfo = _lookupFromDevices(devData)
             _get("/api/positions", function(posData) {
                 if (stale()) return                 // window changed while this was in flight
+                if (asked < plugin.pollShown) return    // overtaken by a newer update
+                plugin.pollShown = asked
                 var w      = plugin.win
                 var now    = new Date()
                 var endMs  = w.endLimitIso !== "" ? new Date(w.endLimitIso).getTime() : Infinity
@@ -4123,7 +4171,7 @@ Item {
                 plugin.liveError   = ""
                 plugin.lastFetched = Qt.formatTime(now, "HH:mm:ss")
                 _rebuildAll()
-                _settlePending(started)
+                _settlePending()
                 _autoSave()
                 if (plugin.catchUp !== null) _runCatchUp()
             }, onErr)
