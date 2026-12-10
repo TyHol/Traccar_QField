@@ -40,8 +40,10 @@ ApplicationWindow {
             signal extentChanged()
             signal rotationChanged()
             signal outputSizeChanged()
-            function coordinateToScreen(pt) { return Qt.point((pt.x + 6.35) * 20000, (53.38 - pt.y) * 20000) }
-            function screenToCoordinate(p) { return { x: p.x / 20000 - 6.35, y: 53.38 - p.y / 20000 } }
+            property real pan: 0                        // px the map is panned west
+            onPanChanged: extentChanged()
+            function coordinateToScreen(pt) { return Qt.point((pt.x + 6.35) * 20000 - pan, (53.38 - pt.y) * 20000) }
+            function screenToCoordinate(p) { return { x: (p.x + pan) / 20000 - 6.35, y: 53.38 - p.y / 20000 } }
             function setCenter(pt, handleMargins) { lastCenter = pt }
         }
     }
@@ -219,6 +221,13 @@ ApplicationWindow {
             if (r) return r
         }
         return null
+    }
+    // The track lines drawn on the map
+    function trackLines() {
+        var out = [], kids = childByName(canvas, "deviceCard").parent.children
+        for (var i = 0; i < kids.length; i++)
+            if (kids[i].isTrack === true && kids[i].visible) out.push(kids[i])
+        return out
     }
     function lastOf(lyr) { return lyr._committed[lyr._committed.length - 1] }
 
@@ -421,11 +430,21 @@ ApplicationWindow {
             // ── colour per device (same as the QGIS plugin), grey when stale ──
             var phone = plugin.overlayModel.filter(function(m) { return m.name === "Phone A" })[0]
             var van   = plugin.overlayModel.filter(function(m) { return m.name === "Van 3" })[0]
-            var c1 = Qt.lighter(phone.color, 1), c2 = Qt.lighter(phoneAColor, 1)
-            check("device colour matches the QGIS plugin", Math.abs(c1.r - c2.r) < 0.01 && Math.abs(c1.g - c2.g) < 0.01
-                  && Math.abs(c1.b - c2.b) < 0.01, phone.color + " vs " + phoneAColor)
-            check("stale device grey; track takes the device colour", van.color === "#9E9E9E"
-                  && plugin.trackModel[0].color === phone.color, van.color + " / " + plugin.trackModel[0].color)
+            var three = plugin._assignColors({ 1: { name: "Phone A" }, 2: { name: "Van 3" }, 3: { name: "Spare" } })
+            check("device colours match the QGIS plugin", [three[1], three[2], three[3]].join() === "#1166FF,#AA00CC,#00CC22",
+                  JSON.stringify(three))
+            check("marker and track: the device's colour; an old fix keeps it (grey centre)",
+                  phone.color === three[1] && phone.fresh && van.color === three[2] && !van.fresh
+                  && plugin.trackModel[0].color === phone.color, phone.color + " " + van.color + " / " + plugin.trackModel[0].color)
+            var many = {}, seen = {}
+            for (var n = 1; n <= 16; n++) many[n * 7] = { name: "Team " + n }
+            var cols = plugin._assignColors(many)
+            for (var ci in cols) seen[cols[ci]] = true
+            many[1000] = { name: "Late" }
+            var after = plugin._assignColors(many)
+            check("16 devices: 16 different colours; one added later changes none of them",
+                  Object.keys(seen).length === 16 && Object.keys(cols).every(function(i) { return cols[i] === after[i] }),
+                  Object.keys(seen).length)
 
             // ── grid references ──
             check("Irish Grid reference", plugin._irishGridRef(315904, 234671) === "O 15904 34671"
@@ -493,6 +512,128 @@ ApplicationWindow {
             // ── geofences from Traccar ──
             plugin.loadGeofences()
             waitFor("geofences load", function() { return plugin.geofences.length === 2 })
+        },
+        function() {
+            // ── All tracks off: only the tapped device's track (a finger tap; QField 3.x doesn't pass it on) ──
+            L.card = childByName(canvas, "deviceCard")
+            L.lines = function() { return trackLines().length }
+            L.phoneAt = function() {
+                var m = plugin.overlayModel.filter(function(o) { return o.id === "1" })[0]
+                return canvas.mapSettings.coordinateToScreen({ x: m.lon, y: m.lat })
+            }
+            L.tapPhone = function() {
+                var p = L.phoneAt(), q = canvas.mapToItem(root.contentItem, p.x, p.y)
+                finger.tap(Math.round(q.x), Math.round(q.y))
+            }
+            check("All tracks on (default): the track shows, no card", cfg.showTrails && L.lines() === 1 && !L.card.visible,
+                  L.lines())
+            cfg.showTrails = false
+            canvas.mapSettings.pan = L.phoneAt().x - 300    // Phone A in the middle of the map
+            L.saveHandler = pointHandler.handlers["traccarlive"]
+            delete pointHandler.handlers["traccarlive"]
+            sleep(500)                                      // dialogs finish closing
+        },
+        function() {
+            check("All tracks off, nothing tapped: no tracks", L.lines() === 0, L.lines())
+            L.tapPhone()
+            sleep(500)
+        },
+        function() {
+            var p = L.phoneAt(), c = L.card
+            check("tap a device: its track and its card", plugin.selectedId === "1" && L.lines() === 1 && c.visible
+                  && plugin.selectedDevice.name === "Phone A" && c.info.indexOf(" ago") > 0
+                  && c.info.indexOf("battery 81%") > 0, plugin.selectedId + " " + L.lines() + " " + c.info)
+            check("the card is beside the marker, clear of it and of QField's buttons down the edges",
+                  (c.y + c.height < p.y - 15 || c.y > p.y + 15) && c.x >= 56 && c.x + c.width <= canvas.width - 56,
+                  [c.x, c.y, c.width, c.height, p.x, p.y].join())
+            shot(canvas, "card")
+            canvas.mapSettings.pan += 290                   // Phone A near the left edge
+            check("near the edge: the card stays clear of QField's buttons", c.x >= 56 && c.visible, c.x)
+            canvas.mapSettings.pan += 400
+            check("device panned off the map: no card", !c.visible)
+            canvas.mapSettings.pan -= 690
+            plugin.pollLive()
+            sleep(400)
+        },
+        function() {
+            check("a Live update keeps it selected", plugin.selectedId === "1" && L.lines() === 1 && L.card.visible)
+            // the same tap reported by QField too (QField 4): counts once
+            plugin.lastDeviceTap = Date.now()
+            L.saveHandler(L.phoneAt(), null, "clicked")
+            check("one tap reported twice (QField and the plugin) counts once", plugin.selectedId === "1")
+            sleep(500)
+        },
+        function() { L.tapPhone(); sleep(500) },
+        function() {
+            check("tap it again: track and card go", plugin.selectedId === "" && L.lines() === 0 && !L.card.visible)
+            L.tapPhone()
+            sleep(500)
+        },
+        function() {
+            var q = L.card.mapToItem(root.contentItem, L.card.width / 2, L.card.height / 2)
+            finger.tap(Math.round(q.x), Math.round(q.y))
+            sleep(500)
+        },
+        function() {
+            check("tap the card: it closes", plugin.selectedId === "" && !L.card.visible)
+            L.tapPhone()
+            sleep(500)
+        },
+        function() {
+            L.wasOpen = plugin.selectedId === "1" && L.card.visible && L.lines() === 1
+            L.mapTap = function(x, y) {
+                var q = canvas.mapToItem(root.contentItem, x, y)
+                finger.tap(Math.round(q.x), Math.round(q.y))
+            }
+            L.mapTap(120, 420)
+            sleep(500)
+        },
+        function() {
+            check("tap away from it on the map: card and track go", L.wasOpen && plugin.selectedId === "" && L.lines() === 0
+                  && !L.card.visible)
+            // another device, beside it on the screen
+            var m = plugin.overlayModel.filter(function(o) { return o.id === "1" })[0]
+            var other = {}
+            for (var k in m) other[k] = m[k]
+            other.id = "2"; other.name = "Van 3"; other.lon = m.lon + 0.005
+            plugin.overlayModel = plugin.overlayModel.filter(function(o) { return o.id !== "2" }).concat([other])
+            L.tapPhone()
+            sleep(500)
+        },
+        function() {
+            L.wasOpen = plugin.selectedId === "1"
+            var p = L.phoneAt()
+            L.mapTap(p.x + 100, p.y)                    // the other device
+            sleep(500)
+        },
+        function() {
+            check("tap another device: switches to it", L.wasOpen && plugin.selectedId === "2"
+                  && plugin.selectedDevice.name === "Van 3", plugin.selectedId)
+            // the same tap away reported by QField too (QField 4, mouse): not handled, so QField still identifies
+            var hit = L.saveHandler(Qt.point(120, 420), null, "clicked")
+            check("QField reports the tap away: deselects, and QField still gets the tap", hit === false
+                  && plugin.selectedId === "", plugin.selectedId)
+            plugin._rebuildAll()
+            plugin.lastDeviceTap = 0
+            plugin.tapDevice("2")
+            check("a device with no fixes in the window: card only", plugin.selectedId === "2" && L.lines() === 0
+                  && plugin._cardTrack("2") === "No fixes in the time window")
+            plugin.setDeviceShown("2", false)
+            check("hiding the device deselects it", plugin.selectedId === "")
+            plugin.setDeviceShown("2", true)
+            plugin.selectedId = "1"
+            plugin.startDraw("point")
+            check("while adding a point: no card, markers don't catch the tap", !L.card.visible)
+            plugin.cancelDraw()
+            var n1 = L.trkZM._committed.length
+            cfg.tracksLayerName = "trkZM"
+            plugin.selectedId = ""
+            plugin.saveTracks()
+            check("saving doesn't depend on All tracks", L.trkZM._committed.length > n1)
+            pointHandler.handlers["traccarlive"] = L.saveHandler
+            cfg.showTrails = true
+            check("All tracks on again: the track shows", L.lines() === 1)
+            canvas.mapSettings.pan = 0
         },
         function() {
             // ── phone width: nothing may stick out of the main window ──
@@ -1258,6 +1399,53 @@ ApplicationWindow {
         function() {
             check("…and auto-save saves the gap: every fix once", L.ap2._committed.length === L.nSaved + 3,
                   L.ap2._committed.length + "/" + (L.nSaved + 3))
+            // ── no update failed (phone asleep, or fixes faster than Live): the next one still gets them all ──
+            L.nb = plugin.tracks["1"].length
+            L.nSaved = L.ap2._committed.length
+            httpGet("/test/addfix?dev=1")
+            sleep(1100)
+        },
+        function() { httpGet("/test/addfix?dev=1"); sleep(1100) },
+        function() { httpGet("/test/addfix?dev=1"); sleep(300) },
+        function() {
+            plugin.pollLive()
+            waitFor("all three fixes", function() { return plugin.tracks["1"].length === L.nb + 3 })
+        },
+        function() {
+            var tr = plugin.tracks["1"]
+            check("asleep, then one Live update: every fix since, not just the latest",
+                  tr.length === L.nb + 3 && plugin.catchUp === null
+                  && tr.every(function(p, i) { return i === 0 || new Date(tr[i - 1].fixTime) < new Date(p.fixTime) }),
+                  tr.length + "/" + (L.nb + 3))
+            waitFor("…auto-saved", function() { return L.ap2._committed.length === L.nSaved + 3 })
+        },
+        function() {
+            check("…and auto-saved, once each", L.ap2._committed.length === L.nSaved + 3,
+                  L.ap2._committed.length + "/" + (L.nSaved + 3))
+            fetchState()
+        },
+        function() {
+            L.calls = serverState.calls.route
+            L.model = plugin.trackModel
+            plugin.pollLive()
+            sleep(600)
+        },
+        function() { fetchState() },
+        function() {
+            check("a Live update with no new fix asks for nothing more", serverState.calls.route === L.calls,
+                  serverState.calls.route + " / " + L.calls)
+            // a catch-up that's never answered (the phone slept) doesn't block the next one
+            plugin.catchJob = { cu: { fromMs: Date.now() - 60000, ids: ["1"] }, started: Date.now() - 61000, gen: plugin.loadGen }
+            httpGet("/test/addfix?dev=1")
+            sleep(1100)
+        },
+        function() { httpGet("/test/addfix?dev=1"); sleep(300) },
+        function() {
+            plugin.pollLive()
+            waitFor("after a lost catch-up", function() { return plugin.tracks["1"].length === L.nb + 5 && plugin.catchJob === null })
+        },
+        function() {
+            check("a catch-up never answered is made again after a minute", plugin.tracks["1"].length === L.nb + 5)
             cfg.windowMinutes = L.keepWin
             var before = L.gfp._committed.length
             plugin.loadGeofences()
@@ -1317,12 +1505,14 @@ ApplicationWindow {
             check("custom past window: not moving, Van 3 has 20 fixes",
                   plugin.win && !plugin.win.moving && devTrack(2).length === 20 && devTrack(1).length === 0)
             check("past window → marker at last fix in window", Object.keys(plugin.markerPos).join() === "2")
-            // marker tap → toast
+            // marker tap → its card
+            plugin.selectedId = ""; plugin.lastDeviceTap = 0
             var m = plugin.overlayModel[0]
             var sp = canvas.mapSettings.coordinateToScreen({ x: m.lon, y: m.lat })
             var hit = pointHandler.handlers["traccarlive"](Qt.point(sp.x + 3, sp.y - 2), null, "clicked")
-            check("tap on marker → handled, toast with name", hit === true && toasts[toasts.length - 1].indexOf("Van 3") === 0,
-                  toasts[toasts.length - 1])
+            check("tap on marker → handled, device selected", hit === true && plugin.selectedId === "2"
+                  && plugin.selectedDevice.name === "Van 3", plugin.selectedId)
+            plugin.selectedId = ""
             // ── from feature, with its display value as tag ──
             var vs = new Date(vanStartIso)
             L.inc = makeLayer("incidents", 0, 1, [["ref", "QString"], ["start", "QDateTime"], ["end", "QDateTime"]])

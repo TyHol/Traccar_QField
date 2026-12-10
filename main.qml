@@ -58,11 +58,11 @@ Item {
         // Live + overlay
         property bool   liveOn:          true   // on by default; remembered
         property int    liveIntervalSec: 10
-        property int    staleMinutes:    10     // marker turns grey when last fix is older
+        property int    staleMinutes:    10     // marker's dot and label turn grey when last fix is older
         property bool   showMarkers:     true
         property bool   showLabels:      true
         property bool   showAccuracy:    false
-        property bool   showTrails:      true   // "Tracks" toggle
+        property bool   showTrails:      true   // "All tracks": off = only the tapped device's track
         property bool   showButton:      true   // toolbar button on the map canvas
         property string hiddenDevices:   ""     // comma-separated Traccar ids unticked in the device list
         property int    locationFormat:  0      // 0 = lat / long, 1 = Irish Grid, 2 = UK Grid, 3 = deg + min, 4 = project CRS
@@ -137,9 +137,12 @@ Item {
     property int    loadGen:      0       // bumped by every load; late replies from older loads are ignored
     property var    prevWin:      null    // {win, tracks, latest} before a reload: shown again if it fails
     property bool   reloadPending: false  // a full load failed: Live tries it again instead of an update
-    property var    catchUp:      null    // {fromMs, ids (null = all)}: fixes missed (failed Live updates, devices
-                                          // a load couldn't get) — fetched by the next good Live update
-    property bool   catchingUp:   false
+    property var    catchUp:      null    // {fromMs, ids (null = all)}: fixes still to fetch — between the last fix
+                                          // held and a device's new one, missed by failed Live updates, or of
+                                          // devices a load couldn't get
+    property var    catchJob:     null    // {cu, started}: the catch-up being fetched now
+    property string selectedId:   ""      // the device tapped on the map: its card and track show ("" = none)
+    property int    ageTick:      0       // bumped now and then: the card's "2 min ago" moves on
     property string lastFetched:  ""
     property string liveError:    ""
     property string statusMsg:    ""      // window / loading hint under the time window
@@ -509,7 +512,7 @@ Item {
         // Long-press on the map (right-click on a computer) opens QField's map menu: add "Send to Traccar"
         try { iface.addItemToCanvasActionsToolbar(canvasSendButton) } catch(e) {}
 
-        // Tap a marker → device info toast
+        // Tap a marker → its card (and track)
         try {
             if (pointHandler) {
                 pointHandler.registerHandler("traccarlive", function(point, type, interactionType) {
@@ -731,13 +734,14 @@ Item {
             }
         }
 
-        // ── While adding: catch map taps here too. Before QField 4.0 a finger tap never
-        //    reached plugins (only mouse / stylus clicks did, from 3.6). A passive tap
-        //    handler doesn't stop the map panning or zooming; _drawTap() ignores the
-        //    second report of a tap QField also passed on.
+        // ── While adding, or with a device selected (a tap away from it deselects it): catch map
+        //    taps here too. Before QField 4.0 a finger tap never reached plugins (only mouse /
+        //    stylus clicks did, from 3.6). A passive tap handler doesn't stop the map panning or
+        //    zooming; _drawTap() and _tapAway() ignore the second report of a tap QField also passed on.
         TapHandler {
-            enabled: plugin.drawMode !== ""
-            onTapped: (eventPoint) => plugin._drawTap(eventPoint.position)
+            enabled: plugin.drawMode !== "" || plugin.selectedId !== ""
+            onTapped: (eventPoint) => plugin.drawMode !== "" ? plugin._drawTap(eventPoint.position)
+                                                             : plugin._tapAway(eventPoint.position)
         }
 
         // ── Crosshair at the map centre while adding: pan the map, then "Add here" ──
@@ -834,16 +838,26 @@ Item {
 
         // ── Tracks: the fixes inside the time window ──────────────────────
         Repeater {
-            model: cfg.showTrails ? plugin.trackModel : []
+            model: cfg.showTrails ? plugin.trackModel
+                                  : plugin.trackModel.filter(function(t) { return t.id === plugin.selectedId })
             delegate: Shape {
                 id: trackShape
+                property bool isTrack: true
                 anchors.fill: parent
                 property var proj: { plugin.crsTick; return plugin._projectCoords(modelData.coords) }
                 property var pts:  { plugin.mapTick; return plugin._toScreen(proj) }
                 visible: pts.length > 1
+                ShapePath {                             // dark casing: stands out on any map
+                    strokeColor: "#CC000000"
+                    strokeWidth: 7
+                    fillColor:   "transparent"
+                    capStyle:    ShapePath.RoundCap
+                    joinStyle:   ShapePath.RoundJoin
+                    PathPolyline { path: trackShape.pts }
+                }
                 ShapePath {
-                    strokeColor: "#AA" + modelData.color.substr(1)
-                    strokeWidth: 3
+                    strokeColor: modelData.color
+                    strokeWidth: 4
                     fillColor:   "transparent"
                     capStyle:    ShapePath.RoundCap
                     joinStyle:   ShapePath.RoundJoin
@@ -861,9 +875,21 @@ Item {
                 property var   mp: { plugin.crsTick; return plugin._toMapPoint(d.lon, d.lat) }
                 property point sp: { plugin.mapTick; return plugin.mapCanvas.mapSettings.coordinateToScreen(mp) }
                 property color c:  d.color
+                property color inner: d.fresh ? c : plugin.staleColor
+                property bool  selected: d.id === plugin.selectedId
                 x: sp.x
                 y: sp.y
                 width: 0; height: 0
+
+                // Tapped: a yellow ring
+                Rectangle {
+                    visible: marker.selected
+                    width: 40; height: 40; radius: 20
+                    anchors.centerIn: parent
+                    color:        "transparent"
+                    border.color: plugin.selectColor
+                    border.width: 4
+                }
 
                 // Accuracy circle (only meaningful when map units are metres)
                 Rectangle {
@@ -881,21 +907,26 @@ Item {
                     border.width: 1
                 }
 
+                Rectangle {                             // dark edge, like its track's
+                    width: 24; height: 24; radius: 12
+                    anchors.centerIn: parent
+                    color: "#CC000000"
+                }
                 Rectangle {
                     width: 20; height: 20; radius: 10
                     anchors.centerIn: parent
                     color:        "white"
                     border.color: marker.c
-                    border.width: 3
+                    border.width: 4
                     Rectangle {
                         width: 8; height: 8; radius: 4
                         anchors.centerIn: parent
-                        color: marker.c
+                        color: marker.inner
                     }
                 }
 
                 Rectangle {
-                    visible: cfg.showLabels
+                    visible: cfg.showLabels && !marker.selected         // (the card has its name)
                     anchors.horizontalCenter: parent.horizontalCenter
                     y:      -32
                     width:  markerLabel.contentWidth + 6
@@ -908,11 +939,138 @@ Item {
                         text:           marker.d.name
                         font.pixelSize: 11
                         font.bold:      true
-                        color:          marker.c
+                        color:          Qt.darker(marker.inner, 1.6)
                     }
+                }
+
+                // Before QField 4.0 a finger tap on the map never reaches plugins, so catch it here.
+                // Not while adding: that tap is for the point / corner.
+                MouseArea {
+                    x: -24; y: -24
+                    width: 48; height: 48
+                    enabled: plugin.drawMode === ""
+                    onClicked: plugin.tapDevice(marker.d.id)
                 }
             }
         }
+
+        // ── The tapped device's card: beside its marker, so QField's buttons don't cover it ──
+        Rectangle {
+            id: card
+            objectName: "deviceCard"
+            property var   d:  plugin.selectedDevice
+            property var   mp: { plugin.crsTick; return d ? plugin._toMapPoint(d.lon, d.lat) : null }
+            property point sp: { plugin.mapTick; return mp ? plugin.mapCanvas.mapSettings.coordinateToScreen(mp) : Qt.point(0, 0) }
+            property string info: { plugin.ageTick; return d ? plugin._cardInfo(d) : "" }
+            property bool  above: sp.y - 28 - height > plugin.cardTop
+            visible: d !== null && plugin.drawMode === ""
+                     && sp.x >= 0 && sp.y >= 0 && sp.x <= overlayLayer.width && sp.y <= overlayLayer.height
+            // between QField's buttons down both edges of the map
+            width:  Math.min(overlayLayer.width - 2 * plugin.cardSide, cardText.implicitWidth + 20)
+            height: cardText.implicitHeight + 14
+            x: Math.max(plugin.cardSide, Math.min(overlayLayer.width - width - plugin.cardSide, sp.x - width / 2))
+            y: above ? sp.y - 28 - height : sp.y + 28
+            radius: 8
+            color:        "#F2FFFFFF"
+            border.color: plugin.selectColor
+            border.width: 2
+            ColumnLayout {
+                id: cardText
+                anchors.centerIn: parent
+                width: Math.min(implicitWidth, parent.width - 20)
+                spacing: 1
+                Label {
+                    Layout.fillWidth: true
+                    text:           card.d ? card.d.name : ""
+                    textFormat:     Text.PlainText
+                    font.pixelSize: 15
+                    font.bold:      true
+                    color:          "black"
+                    elide:          Text.ElideRight
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text:           card.info
+                    font.pixelSize: 13
+                    color:          "black"
+                    wrapMode:       Text.WordWrap
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text:           card.d ? plugin._cardTrack(card.d.id) : ""
+                    font.pixelSize: 12
+                    color:          "#555555"
+                    wrapMode:       Text.WordWrap
+                }
+            }
+            MouseArea { anchors.fill: parent; onClicked: plugin.closeCard() }    // tap the card: close it
+            Timer {
+                interval: 10000; repeat: true
+                running: card.visible
+                onTriggered: plugin.ageTick++
+            }
+        }
+    }
+
+    // ── The device tapped on the map ──────────────────────────────────────
+    readonly property color selectColor: "#FFD600"
+    readonly property real  cardTop:     plugin.topInset + 8
+    readonly property real  cardSide:    56
+    // Its marker's data, or null (none tapped, or not on the map now)
+    readonly property var selectedDevice: {
+        if (!cfg.showMarkers) return null
+        for (var i = 0; i < plugin.overlayModel.length; i++)
+            if (plugin.overlayModel[i].id === plugin.selectedId) return plugin.overlayModel[i]
+        return null
+    }
+
+    // One tap can be reported twice, by QField and by our own MouseArea: true for the first only
+    property double lastDeviceTap: 0
+    function _firstReport() {
+        var now = Date.now(), first = now - plugin.lastDeviceTap >= 400
+        if (first) plugin.lastDeviceTap = now
+        return first
+    }
+
+    // The device (id) whose marker is at this spot on the screen, or "". The one drawn on top first.
+    function _deviceAt(point) {
+        if (!cfg.showMarkers) return ""
+        var ms = plugin.mapCanvas.mapSettings
+        for (var i = plugin.overlayModel.length - 1; i >= 0; i--) {
+            var d = plugin.overlayModel[i]
+            var s = ms.coordinateToScreen(_toMapPoint(d.lon, d.lat))
+            if (Math.abs(point.x - s.x) <= 24 && Math.abs(point.y - s.y) <= 24) return d.id
+        }
+        return ""
+    }
+
+    // A tap on the map away from the devices and the card: deselect
+    function _tapAway(point) {
+        var onCard = card.visible && point.x >= card.x && point.x <= card.x + card.width
+                     && point.y >= card.y && point.y <= card.y + card.height
+        if (plugin.selectedId !== "" && !onCard && _deviceAt(point) === "") closeCard()
+    }
+
+    // Tap a device: select it; tap it again: deselect
+    function tapDevice(id) {
+        if (_firstReport()) plugin.selectedId = plugin.selectedId === String(id) ? "" : String(id)
+    }
+
+    function closeCard() {
+        if (_firstReport()) plugin.selectedId = ""
+    }
+
+    function _cardInfo(d) {
+        var out = _ageText(d.fixTime) + " ago  ·  " + Math.round((d.speed || 0) * 1.852) + " km/h"
+        if (d.battery !== null && d.battery !== undefined) out += "  ·  battery " + d.battery + "%"
+        return out
+    }
+
+    function _cardTrack(id) {
+        var arr = plugin.tracks[id] || []
+        if (arr.length === 0) return "No fixes in the time window"
+        if (arr.length === 1) return "1 fix in the time window"
+        return arr.length + " fixes  ·  " + _spanText(arr[0].fixTime, arr[arr.length - 1].fixTime)
     }
 
     // ── Overlay helpers ───────────────────────────────────────────────────
@@ -972,10 +1130,40 @@ Item {
         return even
     }
 
-    // Same colour for the same device name as the QGIS plugin Traccar Live (MD5 → hue)
+    // Colours that are easy to tell apart — the first eight most of all — and to see on any map; none
+    // is like the grey of an old fix or the yellow of a selected device. The QGIS plugin Traccar Live
+    // has the same list and rule (_assign_colors), so a device has the same colour in both.
+    readonly property var deviceColors: ["#FF2222", "#1166FF", "#00CC22", "#FF8800", "#AA00CC", "#00BBCC", "#FF66BB", "#AA6611",
+                                         "#008811", "#AA99FF", "#BB1166", "#EE22FF", "#AADD77", "#6655AA", "#1188BB", "#99AA44"]
+    readonly property color staleColor: "#9E9E9E"
+    readonly property var   colorOfId:  _assignColors(plugin.deviceInfo)      // device id → its colour
+
+    function _nameHash(name) { return parseInt(Qt.md5(String(name)).substr(0, 4), 16) }
+
+    // A different colour for each device, until there are more devices than colours. In order of Traccar id,
+    // so a device added later doesn't change the others': each takes a least-used colour, from the first
+    // eight if it can, starting where its name falls.
+    function _assignColors(devices) {
+        var list = plugin.deviceColors, out = {}
+        var used = list.map(function() { return 0 })
+        Object.keys(devices).sort(function(a, b) { return a - b }).forEach(function(id) {
+            var start = _nameHash(devices[id].name) % 8, best = -1
+            for (var first = 0; first < list.length; first += 8)
+                for (var k = 0; k < 8; k++) {
+                    var j = first + (start + k) % 8
+                    if (best < 0 || used[j] < used[best]) best = j
+                }
+            used[best]++
+            out[id] = list[best]
+        })
+        return out
+    }
+
+    // By name: for a point just sent, which may not be a device yet
     function _deviceColor(name) {
-        var hue = parseInt(Qt.md5(String(name)).substr(0, 4), 16) % 360
-        return String(Qt.hsva(hue / 360, 190 / 255, 200 / 255, 1))
+        for (var id in plugin.deviceInfo)
+            if (plugin.deviceInfo[id].name === name) return plugin.colorOfId[id]
+        return plugin.deviceColors[_nameHash(name) % 8]
     }
 
     // ── Devices unticked in the list: hidden on the map, left out of saving ──
@@ -1005,20 +1193,10 @@ Item {
 
     function _onMapTap(point) {
         if (plugin.drawMode !== "") { _drawTap(point); return true }
-        if (!cfg.showMarkers) return false
-        var ms = plugin.mapCanvas.mapSettings
-        for (var i = 0; i < plugin.overlayModel.length; i++) {
-            var d = plugin.overlayModel[i]
-            var s = ms.coordinateToScreen(_toMapPoint(d.lon, d.lat))
-            if (Math.abs(point.x - s.x) < 24 && Math.abs(point.y - s.y) < 24) {
-                var msg = d.name + "\nFix " + _ageText(d.fixTime) + " ago"
-                msg += "  •  " + Math.round((d.speed || 0) * 1.852) + " km/h"
-                if (d.battery !== null && d.battery !== undefined) msg += "  •  battery " + d.battery + "%"
-                mainWindow.displayToast(msg)
-                return true
-            }
-        }
-        return false
+        var id = _deviceAt(point)
+        if (id === "") { _tapAway(point); return false }
+        tapDevice(id)
+        return true
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -1907,7 +2085,7 @@ Item {
                     icon.source: "icons/clear.svg"
                     display: plugin.phone ? AbstractButton.IconOnly : AbstractButton.TextOnly   // room for Live on a phone
                     enabled: plugin.win !== null
-                    onClicked: { cfg.liveOn = false; clearWindow(); plugin.geofences = []; plugin.pendingPoints = []; plugin.statusMsg = "" }
+                    onClicked: { cfg.liveOn = false; clearWindow(); plugin.selectedId = ""; plugin.geofences = []; plugin.pendingPoints = []; plugin.statusMsg = "" }
                 }
                 Button {                            // same Add menu as the QGIS plugin
                     id: addButton
@@ -1932,9 +2110,10 @@ Item {
             Flow {                                  // one row; wraps rather than squeezing on a narrow screen
                 Layout.fillWidth: true              // (Accuracy circles: Settings → Advanced)
                 spacing: 0
-                ShowBox { text: "Markers";   checked: cfg.showMarkers;   onToggled: cfg.showMarkers   = checked }
+                ShowBox { text: "Markers";   checked: cfg.showMarkers
+                          onToggled: { cfg.showMarkers = checked; if (!checked) plugin.selectedId = "" } }
                 ShowBox { text: "Labels";    checked: cfg.showLabels;    onToggled: cfg.showLabels    = checked }
-                ShowBox { text: "Tracks";    checked: cfg.showTrails;    onToggled: cfg.showTrails    = checked }
+                ShowBox { text: "All tracks"; checked: cfg.showTrails;   onToggled: cfg.showTrails    = checked }
                 ShowBox { text: "Geofences"; checked: cfg.showGeofences; onToggled: cfg.showGeofences = checked }
             }
 
@@ -2002,8 +2181,10 @@ Item {
                                     onToggled: plugin.setDeviceShown(row.id, checked)
                                 }
                                 Rectangle {
-                                    width: 10; height: 10; radius: 5
-                                    color: row.color
+                                    width: 12; height: 12; radius: 6
+                                    color: row.fresh ? row.color : plugin.staleColor
+                                    border.color: row.color             // as on the map
+                                    border.width: 3
                                     opacity: row.shown ? 1 : 0.4
                                 }
                                 ColumnLayout {
@@ -2972,10 +3153,14 @@ Item {
                 Label { text: "On the map"; font.bold: true; font.pixelSize: 15 }
                 Hint {
                     color: Theme.mainTextColor
-                    text: "Each device has its own colour (the same as in the QGIS plugin Traccar Live); its " +
-                          "marker and track turn grey when the last fix is older than the limit in Settings → Advanced. " +
-                          "Tap a marker for name, fix age, speed and battery. " +
-                          "Markers, Labels, Tracks and Geofences can each be switched on or off (GPS accuracy circles: " +
+                    text: "Each device has its own colour, for its marker and its track (the same as in the QGIS plugin " +
+                          "Traccar Live). The marker's centre and label turn grey when the last fix is older than the " +
+                          "limit in Settings → Advanced. " +
+                          "Tap a device for a card with its name, fix age, speed, battery and fixes; tap anywhere " +
+                          "else on the map to close it.\n" +
+                          "All tracks ticked: every device's track shows. Unticked: only the track of the device you tap. " +
+                          "Saving is the same either way.\n" +
+                          "Markers, Labels and Geofences can each be switched on or off (GPS accuracy circles: " +
                           "Settings → Advanced).\n" +
                           "In the device list, untick a device to hide it from the map and leave it out of the " +
                           "Save buttons (remembered); the tick next to 'Devices' shows or hides them all. " +
@@ -3818,45 +4003,68 @@ Item {
         }
     }
 
-    // After missed Live updates (out of coverage, say) or devices a load couldn't get: fetch their fixes
-    // since then and merge them in, so the map and auto-save get the gap without a Refresh.
+    // Fixes to fetch: these devices' (ids; null = every device's) since fromMs, on top of any noted before
+    function _noteMissed(fromMs, ids) {
+        var cu = plugin.catchUp
+        if (cu !== null) {
+            fromMs = Math.min(fromMs, cu.fromMs)
+            ids = ids === null || cu.ids === null ? null
+                : ids.concat(cu.ids.filter(function(d) { return ids.indexOf(d) < 0 }))
+        }
+        plugin.catchUp = { fromMs: fromMs, ids: ids }
+    }
+
+    // Fetch the fixes noted in catchUp and merge them in, so the map and auto-save have every fix without a
+    // Refresh. One request at a time; one not answered within a minute (the phone slept, say) is made again.
     function _runCatchUp() {
-        var cu = plugin.catchUp, w = plugin.win, gen = plugin.loadGen
-        if (cu === null || w === null || plugin.catchingUp) return
+        var w = plugin.win, gen = plugin.loadGen
+        if (plugin.catchJob !== null) {
+            if (Date.now() - plugin.catchJob.started < 60000) return
+            if (plugin.catchJob.gen === gen) _noteMissed(plugin.catchJob.cu.fromMs, plugin.catchJob.cu.ids)
+            plugin.catchJob = null
+        }
+        var cu = plugin.catchUp
+        if (cu === null || w === null) return
         var ids = Object.keys(plugin.deviceInfo).filter(function(d) { return cu.ids === null || cu.ids.indexOf(d) >= 0 })
         var now = Date.now()
         var endMs = w.endLimitIso !== "" ? new Date(w.endLimitIso).getTime() : Infinity
-        var fromMs = Math.max(cu.fromMs, new Date(w.fromIso).getTime())
-        plugin.catchingUp = true
+        var fromMs = Math.min(now, Math.max(cu.fromMs, new Date(w.fromIso).getTime()))
+        var job = { cu: cu, started: now, gen: gen }
+        plugin.catchJob = job
+        plugin.catchUp = null                            // (a newer gap noted meanwhile is the next job)
         _fetchFixes(ids, new Date(fromMs).toISOString(), new Date(Math.min(now, endMs)).toISOString(), function(byDev, failed) {
-            plugin.catchingUp = false
+            if (plugin.catchJob === job) plugin.catchJob = null
             if (gen !== plugin.loadGen || plugin.win === null) return     // a new window was loaded meanwhile
+            if (failed.length > 0) _noteMissed(cu.fromMs, failed)
             var w2 = plugin.win
             var lo = new Date(w2.fromIso).getTime(), hi = w2.endLimitIso !== "" ? new Date(w2.endLimitIso).getTime() : Infinity
-            var t = {}, upto = {}, k
+            var t = {}, upto = {}, k, any = false
             for (k in plugin.tracks) t[k] = plugin.tracks[k]
             for (k in plugin.autoTrackUpto) upto[k] = plugin.autoTrackUpto[k]
             for (k in byDev) {
-                var merged = {}
+                var merged = {}, added = false
                 ;(t[k] || []).forEach(function(p) { merged[new Date(p.fixTime).getTime()] = p })
                 byDev[k].forEach(function(p) {
                     var ms = new Date(p.fixTime).getTime()
-                    if (ms >= lo && ms <= hi && merged[ms] === undefined) merged[ms] = p
+                    if (ms >= lo && ms <= hi && merged[ms] === undefined) { merged[ms] = p; added = true }
                 })
+                if (!added) continue                     // nothing between: as it usually is
+                any = true
                 t[k] = Object.keys(merged).map(function(ms) { return merged[ms] }).sort(_byFixTime)
                 delete upto[k]                               // fixes in the middle: rewrite its track
             }
+            if (!any) return
             plugin.tracks = t
             plugin.autoTrackUpto = upto
-            if (plugin.catchUp === cu)                       // (a newer gap, if any, already covers this one)
-                plugin.catchUp = failed.length > 0 ? { fromMs: cu.fromMs, ids: failed } : null
             _rebuildAll()
             _autoSave()
         })
     }
 
-    // Live refresh: add each device's new fix to its track and move the window on; fetch any gap left by
-    // missed updates. A full load that failed is tried again instead.
+    // Live refresh: add each device's new fix to its track and move the window on. Traccar's positions are
+    // only each device's latest, so then fetch every fix since the last one held: there are others between
+    // when the phone was asleep, a device reports faster than Live updates or sends a backlog, or updates
+    // failed. A full load that failed is tried again instead.
     function pollLive() {
         if (plugin.loading) return
         if (plugin.win === null || plugin.reloadPending) { loadWindow(); return }
@@ -3869,8 +4077,7 @@ Item {
             if (stale()) return
             plugin.liveError = msg
             // missed: fetch from the last good update next time
-            var from = new Date(plugin.win.toIso).getTime() - catchUpMarginMs
-            plugin.catchUp = { fromMs: plugin.catchUp ? Math.min(from, plugin.catchUp.fromMs) : from, ids: null }
+            _noteMissed(new Date(plugin.win.toIso).getTime() - catchUpMarginMs, null)
         }
         _get("/api/devices", function(devData) {
             if (stale()) return
@@ -3884,17 +4091,21 @@ Item {
                                                : new Date(w.fromIso).getTime()
                 var t = {}
                 for (var k in plugin.tracks) t[k] = plugin.tracks[k]
-                var latest = {}
+                var latest = {}, newer = [], since = Infinity
                 posData.forEach(function(p) {
                     if (!_valid(p)) return
                     var key = String(p.deviceId)
                     latest[key] = p
                     var ms = new Date(p.fixTime).getTime()
-                    if (ms < fromMs || ms > endMs) return
+                    if (ms < fromMs) return
                     var arr  = t[key] || []
-                    var last = arr.length > 0 ? arr[arr.length - 1] : null
-                    if (!last || new Date(last.fixTime).getTime() < ms) t[key] = arr.concat([p])
+                    var held = arr.length > 0 ? new Date(arr[arr.length - 1].fixTime).getTime() : fromMs
+                    if (arr.length > 0 && ms <= held) return
+                    newer.push(key)
+                    since = Math.min(since, held)
+                    if (ms <= endMs) t[key] = arr.concat([p])
                 })
+                if (newer.length > 0) _noteMissed(since, newer)
                 // Move a "Last N" window on: drop fixes that fell out of it
                 if (w.trimMinutes > 0) {
                     for (var k2 in t) {
@@ -3951,11 +4162,7 @@ Item {
         plugin.markerPos = mp
 
         var hidden = _hiddenIds()
-        function colorOf(devId, fixTime) {
-            if (!_isFresh(fixTime)) return "#9E9E9E"
-            var info = plugin.deviceInfo[devId] || {}
-            return _deviceColor(info.name || devId)
-        }
+        function colorOf(devId) { return plugin.colorOfId[devId] || _deviceColor(devId) }
 
         var markers = []
         for (var id in mp) {
@@ -3970,19 +4177,21 @@ Item {
                 lat:     p.latitude,
                 acc:     p.accuracy || 0,
                 fixTime: p.fixTime,
-                color:   colorOf(id, p.fixTime),
+                color:   colorOf(id),
+                fresh:   _isFresh(p.fixTime),
                 speed:   p.speed || 0,
                 battery: (attrs.batteryLevel !== undefined) ? attrs.batteryLevel : null
             })
         }
         plugin.overlayModel = markers
+        if (!markers.some(function(m) { return m.id === plugin.selectedId })) plugin.selectedId = ""
 
         var lines = []
         for (var tk in plugin.tracks) {
             var pts = plugin.tracks[tk]
             if (pts.length < 2 || hidden[tk]) continue
             var coords = pts.map(function(q) { return { lon: q.longitude, lat: q.latitude } })
-            lines.push({ id: tk, color: colorOf(tk, pts[pts.length - 1].fixTime),
+            lines.push({ id: tk, color: colorOf(tk),
                          coords: _thin(coords, 5000) })   // saving always uses every fix
         }
         plugin.trackModel = lines
@@ -4009,7 +4218,7 @@ Item {
                 }
             }
             rows.push({ id: key, name: dname, line: line, parts: parts, pos: pos, shown: !hidden[key],
-                        color: pos ? colorOf(key, pos.fixTime) : "#9E9E9E",
+                        color: colorOf(key), fresh: pos ? _isFresh(pos.fixTime) : false,
                         sent: String(plugin.deviceInfo[devId].uniqueId || "").indexOf(sentPointPrefix) === 0 })
         }
         rows.sort(function(r1, r2) { return r1.name.localeCompare(r2.name) })

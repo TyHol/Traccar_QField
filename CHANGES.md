@@ -30,7 +30,22 @@ Summary of improvements made to `main.qml` for potential merge back into the mai
 - **A load that fails keeps what was there.** A Refresh or new time window while offline shows the
   previous window again (not an empty map), and Live tries the load again. A device whose part of a load
   fails keeps its track (the part inside the window) and is fetched again with the next Live update.
-- Tests: 161 checks.
+- **Live tracks keep all their detail.** A Live update asked Traccar only for each device's latest fix, so
+  anything sent between two updates — while the phone was asleep, from a device that reports faster than
+  Live updates, or in a backlog sent after it lost signal — was left out of the track (and auto-save)
+  until Refresh. Now, when a device has a new fix, Live fetches every fix since the last one it had.
+- **All tracks** (was *Tracks*): ticked, every device's track shows, as before; unticked, only the track of
+  the device you tap on the map. If Tracks was off, All tracks is off. Saving is the same either way.
+- **Tap a device for its card**: name, fix age, speed, battery, and its fixes in the time window, beside
+  the marker with a yellow ring round it. It stays until you tap anywhere else on the map (or the device or
+  card again), and Live keeps it up to date. Before, a message showed for a few seconds — and not at all for a finger tap before
+  QField 4.0, which never passes those on to plugins; the markers now catch taps themselves.
+- **Tracks stand out on any map**: thicker, in the device's full colour with a dark edge.
+- **A different colour for each device**, for its marker and its track: 16 colours that are easy to tell
+  apart, repeating only with more devices than that. Before, the colour came from the name alone, so two
+  devices could look alike, and every device with an old fix was the same grey. An old fix now keeps its
+  device's colour, with the marker's centre and label grey. The QGIS plugin uses the same colours.
+- Tests: 184 checks.
 
 # v0.7.2 — Save geofences, safer sending, Live by default
 
