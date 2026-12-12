@@ -4,7 +4,7 @@ Summary of improvements made to `main.qml` for potential merge back into the mai
 
 ---
 
-# v0.7.3 (in development)
+# v0.8.0 — Works out of coverage, keeps every fix, tap a device for its card and track
 
 - **Auto-save catches up when the time window gets wider.** Each fix not yet in the positions layer is
   saved (matched by device and fix time), so widening e.g. 1 h → 3 h saves the earlier fixes too, and
