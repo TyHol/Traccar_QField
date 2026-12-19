@@ -88,6 +88,7 @@ Item {
         property string geofencesLayerName:     ""   // polygon layer: areas and circles (Save geofences)
         property string geofenceLinesLayerName: ""   // line layer: line geofences
         property bool   autoSave:        false  // save to the layers after every refresh / Live update
+        property int    exportFormat:    0      // Save tracks → Export: index in exportFormats (GPX, KML, GeoJSON, CSV)
 
         // Session tag
         property bool   incidentRefEnabled: false
@@ -2423,11 +2424,22 @@ Item {
                     icon.source: "icons/point.svg"
                     onClicked: savePositions()
                 }
-                Button {
+                Button {                            // save to the tracks layer, or export to a file
+                    id: saveTracksButton
+                    objectName: "saveTracksButton"
                     Layout.fillWidth: true
                     text: "Save tracks"
                     icon.source: "icons/track.svg"
-                    onClicked: saveTracks()
+                    onClicked: saveTracksMenu.open()
+                    Menu {
+                        id: saveTracksMenu
+                        y: -height                  // above: the button is at the bottom of the window
+                        MenuItem {
+                            text: cfg.tracksLayerName !== "" ? "Save to " + cfg.tracksLayerName : "Save to a layer…"
+                            onTriggered: saveTracks()
+                        }
+                        MenuItem { text: "Export to a file…"; onTriggered: openTrackExport() }
+                    }
                 }
             }
             Label {
@@ -3127,6 +3139,165 @@ Item {
         }
     }
 
+    // ── Save tracks → Export to a file: which tracks, file type and name ──
+    Dialog {
+        id:      exportDialog
+        background: DialogBackground {}
+        parent:  mainWindow.contentItem
+        visible: false
+        modal:   true
+        padding: 10
+        width:   plugin.phone ? mainWindow.width * 0.93 : Math.min(mainWindow.width * 0.84, 428)
+        height:  Math.min(mainWindow.height - plugin.topInset - plugin.bottomInset - 24, 620)
+        x:       (mainWindow.width - width) / 2
+        y:       plugin.topInset + (mainWindow.height - plugin.topInset - plugin.bottomInset - height) / 2
+        property var    rows:    []      // devices with fixes in the window: {id, name, color, line, checked}
+        readonly property int nTicked: rows.filter(function(r) { return r.checked }).length
+        property string status:  ""      // where the file went, or what went wrong
+        readonly property string format: plugin.exportFormats[exportFormatCombo.currentIndex] || "GPX"
+
+        // id "" = every track
+        function setTicked(id, on) {
+            rows = rows.map(function(r) {
+                return (id === "" || r.id === id) ? { id: r.id, name: r.name, color: r.color, line: r.line, checked: on } : r
+            })
+        }
+
+        header: HeaderBar {
+            RowLayout {
+                anchors { fill: parent; leftMargin: 4; rightMargin: 4 }
+                HeaderButton { icon.source: "icons/back.svg"; onClicked: exportDialog.close() }
+                Label {
+                    text: "Export tracks"
+                    color: "white"; font.pixelSize: 17; font.bold: true
+                    Layout.fillWidth: true
+                }
+            }
+        }
+        onOpened: exportFormatCombo.currentIndex = Math.max(0, Math.min(cfg.exportFormat, plugin.exportFormats.length - 1))
+        onClosed: mainDialog.open()
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 6
+
+            ScrollView {
+                id: exportScroll
+                Layout.fillWidth:  true
+                Layout.fillHeight: true
+                contentWidth: availableWidth
+                clip: true
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                ColumnLayout {
+                    width: exportScroll.availableWidth
+                    spacing: 6
+                    Hint {
+                        text: "One track per device: its fixes in the time window"
+                              + (plugin.win ? " (" + plugin._spanText(plugin.win.fromIso, plugin.win.toIso) + ")" : "")
+                              + ", in lat / long (WGS 84)."
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label {
+                            Layout.fillWidth: true
+                            text: "Tracks  (" + exportDialog.nTicked + " of " + exportDialog.rows.length + ")"
+                            font.bold: true
+                        }
+                        Button { text: "All";  flat: true; onClicked: exportDialog.setTicked("", true) }
+                        Button { text: "None"; flat: true; onClicked: exportDialog.setTicked("", false) }
+                    }
+                    Repeater {
+                        model: exportDialog.rows
+                        delegate: RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            ShowBox {
+                                checked: modelData.checked
+                                onToggled: exportDialog.setTicked(modelData.id, checked)
+                            }
+                            Rectangle { width: 12; height: 12; radius: 6; color: modelData.color }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 4
+                                spacing: 1
+                                opacity: modelData.checked ? 1 : 0.5
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: modelData.name
+                                    font.bold: true
+                                    font.pixelSize: 14
+                                    elide: Text.ElideRight
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: modelData.line
+                                    font.pixelSize: 11
+                                    color: "#555"
+                                    elide: Text.ElideRight
+                                }
+                            }
+                        }
+                    }
+                    Label { text: "File type"; Layout.topMargin: 4 }
+                    ComboBox {
+                        id: exportFormatCombo
+                        objectName: "exportFormatCombo"
+                        Layout.fillWidth: true
+                        model: plugin.exportFormats
+                    }
+                    Hint { text: plugin.exportFormatHint(exportDialog.format) }
+                    Label { text: "File name" }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        TextField {
+                            id: exportNameField
+                            objectName: "exportNameField"
+                            Layout.fillWidth: true
+                            inputMethodHints: Qt.ImhNoPredictiveText
+                        }
+                        Label { text: plugin.exportExt(exportDialog.format) }
+                    }
+                    Hint { text: plugin.exportWhereText(exportDialog.format) }
+                }
+            }
+
+            // ── Always in view: save, then share or copy ──────────────────
+            Button {
+                Layout.fillWidth: true
+                text: "Save to project"
+                icon.source: "icons/save.svg"
+                enabled: exportDialog.nTicked > 0
+                onClicked: plugin.exportTracks("save")
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: plugin.canSendFile || plugin.canExportToFolder
+                Button {
+                    Layout.fillWidth: true
+                    visible: plugin.canSendFile
+                    text: plugin.isMobile ? "Share…" : "Copy to folder…"
+                    enabled: exportDialog.nTicked > 0
+                    onClicked: plugin.exportTracks("send")
+                }
+                Button {
+                    Layout.fillWidth: true
+                    visible: plugin.canExportToFolder
+                    text: "Save to folder…"
+                    enabled: exportDialog.nTicked > 0
+                    onClicked: plugin.exportTracks("folder")
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: text !== ""
+                text: exportDialog.status
+                wrapMode: Text.WrapAnywhere         // long file paths
+                font.pixelSize: 12
+                color: Theme.secondaryTextColor
+            }
+        }
+    }
+
     Dialog {
         id:      helpDialog
         background: DialogBackground {}
@@ -3245,8 +3416,12 @@ Item {
                     text: "Only ticked devices are saved.\n" +
                           "Save positions — adds a point per device: its latest fix, or every fix in the " +
                           "window (Settings → Layers).\n" +
-                          "Save tracks — adds one line per device for the window, or replaces that " +
-                          "device's previous track if 'Keep most recent' is chosen.\n" +
+                          "Save tracks → Save to <layer> — adds one line per device for the window, or replaces " +
+                          "that device's previous track if 'Keep most recent' is chosen.\n" +
+                          "Save tracks → Export to a file — tick the tracks you want and choose GPX, KML, GeoJSON " +
+                          "or CSV (one row per fix). The file is saved in the project folder (GPX/, KML/, Exports/); " +
+                          "on Android, Share… sends it to an app (email, WhatsApp, Drive …) and Save to folder… " +
+                          "puts a copy in a folder you pick. Nothing is written to your layers.\n" +
                           "Fields are filled by name (device_id, name, fix_time, speed_kmh, battery, " +
                           "start_time, last_update, …); fields your layer doesn't have are skipped. " +
                           "You can also send the device name to any text field, e.g. 'title'.\n" +
@@ -4250,11 +4425,7 @@ Item {
             var dname = plugin.deviceInfo[devId].name || key
             var tr    = plugin.tracks[key] || []
             var pos   = mp[key] || null
-            var line  = tr.length > 0
-                ? tr.length + " fix" + (tr.length !== 1 ? "es" : "") + "  ·  "
-                  + (tr.length > 1 ? _spanText(tr[0].fixTime, tr[tr.length - 1].fixTime)
-                                   : _fmtLocal(tr[0].fixTime))
-                : "no fixes in window"
+            var line  = _fixesText(tr)
             var parts = { fixes: line, speed: "", battery: "" }
             if (pos) {
                 parts.speed = Math.round((pos.speed || 0) * 1.852) + " km/h"
@@ -4416,20 +4587,7 @@ Item {
                 var geom  = GeometryUtils.createGeometryFromWkt(
                     "LineString" + dims.tag + " (" + verts.join(", ") + ")")
                 var feat  = FeatureUtils.createFeature(lyr, geom)
-                var dinfo = info.lookup[devKey] || info.lookup[parseInt(devKey)] || {}
-                var vals = {
-                    device_id:   parseInt(devKey),
-                    name:        dinfo.name || devKey,
-                    start_time:  _isoUtc(pts[0].fixTime),
-                    last_update: _isoUtc(pts[pts.length - 1].fixTime),
-                    from_time:   _isoUtc(info.fromIso),
-                    to_time:     _isoUtc(info.toIso),
-                    n_points:    pts.length,
-                    saved_at:    savedAt,
-                    // optional text fields: local wall-clock time on this device
-                    start_local: _localText(pts[0].fixTime),
-                    last_local:  _localText(pts[pts.length - 1].fixTime)
-                }
+                var vals  = _trackValues(devKey, pts, info, savedAt)
                 if (nameField !== "") vals[nameField] = vals.name
                 _setAttributes(feat, fnames, vals, info.tag)
                 if (LayerUtils.addFeature(lyr, feat)) written++
@@ -4454,34 +4612,322 @@ Item {
         var dims      = _layerDims(lyr)
         var added     = 0
         positions.forEach(function(pos) {
-            var info  = deviceInfo[pos.deviceId] || {}
-            var attrs = pos.attributes || {}
             var xy    = _xyForLayer(lyr, pos.longitude, pos.latitude)
             var v     = xy.x + " " + xy.y
             if (dims.z) v += " " + (pos.altitude || 0)
             if (dims.m) v += " " + Math.round(new Date(pos.fixTime).getTime() / 1000)
             var geom  = GeometryUtils.createGeometryFromWkt("Point" + dims.tag + " (" + v + ")")
             var feat  = FeatureUtils.createFeature(lyr, geom)
-            var vals  = {
-                device_id:  pos.deviceId || -1,
-                name:       info.name || String(pos.deviceId),
-                status:     info.status || "",
-                speed_kmh:  Math.round((pos.speed || 0) * 1.852 * 10) / 10,
-                course:     pos.course   || 0,
-                altitude_m: pos.altitude || 0,
-                accuracy_m: pos.accuracy || 0,
-                fix_time:   _isoUtc(pos.fixTime),
-                fix_local:  _localText(pos.fixTime),   // optional text field
-                battery:    (attrs.batteryLevel !== undefined) ? attrs.batteryLevel : null,
-                address:    pos.address || "",
-                motion:     String(attrs.motion || ""),
-                fetched_at: savedAt
-            }
+            var vals  = _fixValues(pos, deviceInfo, savedAt)
             if (nameField !== "") vals[nameField] = vals.name
             _setAttributes(feat, fnames, vals, tag)
             if (LayerUtils.addFeature(lyr, feat)) added++
         })
         return added
+    }
+
+    // Field values of a saved position (and of an exported fix): layer fields are filled by these names
+    function _fixValues(pos, deviceInfo, savedAt) {
+        var info  = deviceInfo[pos.deviceId] || {}
+        var attrs = pos.attributes || {}
+        return {
+            device_id:  pos.deviceId || -1,
+            name:       info.name || String(pos.deviceId),
+            status:     info.status || "",
+            speed_kmh:  Math.round((pos.speed || 0) * 1.852 * 10) / 10,
+            course:     pos.course   || 0,
+            altitude_m: pos.altitude || 0,
+            accuracy_m: pos.accuracy || 0,
+            fix_time:   _isoUtc(pos.fixTime),
+            fix_local:  _localText(pos.fixTime),   // optional text field
+            battery:    (attrs.batteryLevel !== undefined) ? attrs.batteryLevel : null,
+            address:    pos.address || "",
+            motion:     String(attrs.motion || ""),
+            fetched_at: savedAt
+        }
+    }
+
+    // Field values of a saved (and an exported) track; info: {fromIso, toIso, lookup}
+    function _trackValues(devKey, pts, info, savedAt) {
+        var dinfo = info.lookup[devKey] || info.lookup[parseInt(devKey)] || {}
+        return {
+            device_id:   parseInt(devKey),
+            name:        dinfo.name || devKey,
+            start_time:  _isoUtc(pts[0].fixTime),
+            last_update: _isoUtc(pts[pts.length - 1].fixTime),
+            from_time:   _isoUtc(info.fromIso),
+            to_time:     _isoUtc(info.toIso),
+            n_points:    pts.length,
+            saved_at:    savedAt,
+            // optional text fields: local wall-clock time on this device
+            start_local: _localText(pts[0].fixTime),
+            last_local:  _localText(pts[pts.length - 1].fixTime)
+        }
+    }
+
+    // ════════════════════════════════════════════════════════════════════════
+    //  EXPORT TRACKS TO A FILE  (Save tracks → Export to a file…)
+    //  GPX, KML, GeoJSON or CSV in WGS 84, with the same field names as the
+    //  layers. Plugins may only write inside the project folder, so the file
+    //  is saved there first (GPX/, KML/, Exports/ or the folder itself, as the
+    //  GPX Appender plugin does); Share… / Save to folder… then hand that file
+    //  to the system. Nothing is written to the layers.
+    // ════════════════════════════════════════════════════════════════════════
+
+    readonly property var  exportFormats: ["GPX", "KML", "GeoJSON", "CSV"]
+    readonly property bool isMobile: Qt.platform.os === "android" || Qt.platform.os === "ios"
+    readonly property bool canWriteFiles: typeof FileUtils.writeFileContent === "function"
+    // What QField can do with the saved file (PlatformUtilities capabilities; Android: both)
+    readonly property bool canSendFile: {
+        try { return !!(platformUtilities.capabilities & PlatformUtilities.CustomSend) } catch(e) { return false }
+    }
+    readonly property bool canExportToFolder: {
+        try { return !!(platformUtilities.capabilities & PlatformUtilities.CustomExport) } catch(e) { return false }
+    }
+
+    function exportExt(fmt) {
+        return { "GPX": ".gpx", "KML": ".kml", "GeoJSON": ".geojson", "CSV": ".csv" }[fmt] || ".gpx"
+    }
+
+    // Folder inside the project the file goes to ("" = the project folder itself)
+    function _exportFolder(fmt) {
+        return { "GPX": "GPX", "KML": "KML", "GeoJSON": "", "CSV": "Exports" }[fmt] || ""
+    }
+
+    function exportFormatHint(fmt) {
+        if (fmt === "KML")
+            return "For Google Earth: one line per device, in its colour, with its details."
+        if (fmt === "GeoJSON")
+            return "For QGIS and web maps: one line per device (with altitude), with the same fields as " +
+                   "the tracks layer — device_id, name, start_time, last_update, n_points …"
+        if (fmt === "CSV")
+            return "One row per fix: latitude, longitude and the same fields as the positions layer — " +
+                   "fix_time, speed_kmh, battery … Opens in Excel, Google Sheets and QGIS."
+        return "For GPS apps and devices: one track per device, each fix with its time and altitude."
+    }
+
+    function exportWhereText(fmt) {
+        var sub = _exportFolder(fmt)
+        var out = "Saved in the project folder" + (sub !== "" ? ", in " + sub + "/" : "") + "."
+        if (canSendFile)
+            out += isMobile ? " Share… also sends it to an app (email, WhatsApp, Drive …)."
+                            : " Copy to folder… also puts a copy in a folder you choose."
+        if (canExportToFolder)
+            out += " Save to folder… also puts a copy in a folder you pick — Android won't allow Download " +
+                   "itself, so pick or make a folder inside it."
+        return out
+    }
+
+    // "241 fixes  ·  09:09 – 11:09" (device list, Export)
+    function _fixesText(tr) {
+        if (tr.length === 0) return "no fixes in window"
+        return tr.length + " fix" + (tr.length !== 1 ? "es" : "") + "  ·  "
+               + (tr.length > 1 ? _spanText(tr[0].fixTime, tr[tr.length - 1].fixTime) : _fmtLocal(tr[0].fixTime))
+    }
+
+    // The open project's folder ("" = no project open); exports are saved in it
+    function _projectDir() {
+        return String(qgisProject && qgisProject.homePath ? qgisProject.homePath : "").replace(/[\\\/]+$/, "")
+    }
+
+    // The window's devices with fixes, ticked as in the device list
+    function openTrackExport() {
+        if (plugin.win === null) { mainWindow.displayToast("Nothing loaded yet — tap Refresh or Live"); return }
+        if (_projectDir() === "") { mainWindow.displayToast("Open a project first — the file is saved in its folder"); return }
+        var hidden = _hiddenIds(), rows = []
+        for (var k in plugin.tracks) {
+            var tr = plugin.tracks[k]
+            if (tr.length === 0) continue
+            var name = (plugin.deviceInfo[k] || {}).name || k
+            rows.push({ id: k, name: name, color: plugin.colorOfId[k] || _deviceColor(name),
+                        line: _fixesText(tr), checked: !hidden[k] })
+        }
+        if (rows.length === 0) { mainWindow.displayToast("No fixes in this window to export"); return }
+        rows.sort(function(a, b) { return a.name.localeCompare(b.name) })
+        var tag = _tagValue(plugin.win.tag)
+        var end = new Date(plugin.win.toIso)
+        exportDialog.rows   = rows
+        exportDialog.status = ""
+        exportNameField.text = (tag !== null ? _safeFileName(tag) + "_" : "") + "tracks_"
+                               + Qt.formatDateTime(isNaN(end.getTime()) ? new Date() : end, "yyyy-MM-dd_HHmm")
+        mainDialog.close()
+        exportDialog.open()
+    }
+
+    function _safeFileName(s) {
+        return String(s).trim().replace(/[\\\/:*?"<>|\x00-\x1f]/g, "_")
+    }
+
+    // action: "save" (project folder only), "send" (then the share sheet — on a computer, a folder to copy
+    // it to) or "folder" (then Android's folder picker; the file is copied there)
+    function exportTracks(action) {
+        if (!canWriteFiles) {
+            exportDialog.status = "This version of QField doesn't let plugins write files — update QField to export."
+            return
+        }
+        if (plugin.win === null) { exportDialog.status = "Nothing loaded yet — tap Refresh or Live."; return }
+        var home = _projectDir()
+        if (home === "") { exportDialog.status = "Open a project first — the file is saved in its folder."; return }
+        var list = []
+        exportDialog.rows.forEach(function(r) {
+            var tr = plugin.tracks[r.id] || []
+            if (r.checked && tr.length > 0) list.push({ id: r.id, pts: tr })
+        })
+        if (list.length === 0) { exportDialog.status = "Tick at least one track."; return }
+
+        var fmt  = exportDialog.format
+        cfg.exportFormat = plugin.exportFormats.indexOf(fmt)
+        var base = _safeFileName(exportNameField.text).replace(/\.(gpx|kml|geojson|json|csv)$/i, "")
+        if (base === "") base = "tracks"
+        var info = { fromIso: plugin.win.fromIso, toIso: plugin.win.toIso, lookup: plugin.deviceInfo,
+                     tag: plugin.win.tag, title: base, at: new Date().toISOString() }
+        var content = fmt === "KML"     ? _kmlTracks(list, info)
+                    : fmt === "GeoJSON" ? _geoJsonTracks(list, info)
+                    : fmt === "CSV"     ? _csvTracks(list, info)
+                    :                     _gpxTracks(list, info)
+
+        // <project>/<folder>/<name>, else the project folder itself
+        var file  = base + exportExt(fmt)
+        var sub   = _exportFolder(fmt)
+        var tries = sub !== "" ? [home + "/" + sub + "/" + file, home + "/" + file] : [home + "/" + file]
+        var path  = ""
+        for (var i = 0; i < tries.length && path === ""; i++) {
+            try { if (FileUtils.writeFileContent(tries[i], content)) path = tries[i] } catch(e) {}
+        }
+        if (path === "") {
+            exportDialog.status = "Could not write " + file + " in the project folder."
+            return
+        }
+        var msg = "Exported " + list.length + " track" + (list.length !== 1 ? "s" : "") + " to\n" + path
+        try {
+            if (action === "send") {
+                platformUtilities.sendDatasetTo(path)
+                msg += "\n" + (isMobile ? "Choose an app to share it with." : "Choose a folder to copy it to.")
+            } else if (action === "folder") {
+                platformUtilities.exportDatasetTo(path)
+                msg += "\nChoose a folder to save a copy in."
+            } else {
+                mainWindow.displayToast("Exported " + list.length + " track(s) to " + file)
+            }
+        } catch(e) {
+            msg += "\nCould not open the system dialog: " + e
+        }
+        exportDialog.status = msg
+    }
+
+    // ── File writers: list = [{id, pts}], info = {fromIso, toIso, lookup, tag, title, at} ──
+
+    // A number with at most `places` decimals, never in exponent form (5e-8 → "0.0000001")
+    function _fixed(v, places) {
+        var s = Number(v || 0).toFixed(places)
+        return s.indexOf(".") >= 0 ? s.replace(/\.?0+$/, "") : s
+    }
+
+    function _xml(s) {
+        return String(s === null || s === undefined ? "" : s)
+            .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+    }
+
+    function _csvCell(v) {
+        var s = (v === null || v === undefined) ? "" : String(v)
+        return /[",\r\n]|^\s|\s$/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s
+    }
+
+    // A track's fields in a file: the tracks layer's, plus its colour and the session tag
+    function _exportTrackValues(t, info) {
+        var v = _trackValues(t.id, t.pts, info, info.at)
+        v.color = plugin.colorOfId[t.id] || _deviceColor(v.name)
+        var tag = _tagValue(info.tag)
+        if (tag !== null) v[cfg.incidentRefField] = tag
+        return v
+    }
+
+    function _gpxTracks(list, info) {
+        var tag = _tagValue(info.tag)
+        var out = ['<?xml version="1.0" encoding="UTF-8"?>',
+                   '<gpx version="1.1" creator="Traccar Live for QField" xmlns="http://www.topografix.com/GPX/1/1">',
+                   '  <metadata>',
+                   '    <name>' + _xml(info.title) + '</name>',
+                   '    <desc>' + _xml("Traccar fixes " + _localText(info.fromIso) + " – " + _localText(info.toIso)) + '</desc>',
+                   '    <time>' + info.at + '</time>']
+        if (tag !== null) out.push('    <keywords>' + _xml(tag) + '</keywords>')
+        out.push('  </metadata>')
+        list.forEach(function(t) {
+            var v = _trackValues(t.id, t.pts, info, info.at)
+            out.push('  <trk>',
+                     '    <name>' + _xml(v.name) + '</name>',
+                     '    <desc>' + _xml(_fixesText(t.pts)) + '</desc>',
+                     '    <trkseg>')
+            t.pts.forEach(function(p) {
+                out.push('      <trkpt lat="' + _fixed(p.latitude, 7) + '" lon="' + _fixed(p.longitude, 7) + '">'
+                         + (p.altitude !== undefined && p.altitude !== null ? '<ele>' + _fixed(p.altitude, 1) + '</ele>' : '')
+                         + '<time>' + _isoUtc(p.fixTime) + '</time></trkpt>')
+            })
+            out.push('    </trkseg>', '  </trk>')
+        })
+        out.push('</gpx>')
+        return out.join("\n") + "\n"
+    }
+
+    function _kmlTracks(list, info) {
+        var out = ['<?xml version="1.0" encoding="UTF-8"?>',
+                   '<kml xmlns="http://www.opengis.net/kml/2.2">',
+                   '<Document>',
+                   '  <name>' + _xml(info.title) + '</name>']
+        list.forEach(function(t) {
+            var v = _exportTrackValues(t, info)
+            var c = String(v.color).replace("#", "").toLowerCase()
+            var coords = t.pts.map(function(p) {
+                return _fixed(p.longitude, 7) + "," + _fixed(p.latitude, 7) + "," + _fixed(p.altitude, 1)
+            })
+            if (coords.length === 1) coords.push(coords[0])     // a line needs two vertices
+            out.push('  <Placemark>',
+                     '    <name>' + _xml(v.name) + '</name>',
+                     '    <description>' + _xml(_fixesText(t.pts)) + '</description>',
+                     // KML colours are aabbggrr
+                     '    <Style><LineStyle><color>ff' + c.substr(4, 2) + c.substr(2, 2) + c.substr(0, 2)
+                     + '</color><width>3</width></LineStyle></Style>',
+                     '    <ExtendedData>')
+            for (var key in v)
+                if (v[key] !== null && v[key] !== "")
+                    out.push('      <Data name="' + _xml(key) + '"><value>' + _xml(v[key]) + '</value></Data>')
+            out.push('    </ExtendedData>',
+                     '    <LineString><tessellate>1</tessellate><coordinates>' + coords.join(" ") + '</coordinates></LineString>',
+                     '  </Placemark>')
+        })
+        out.push('</Document>', '</kml>')
+        return out.join("\n") + "\n"
+    }
+
+    function _geoJsonTracks(list, info) {
+        var features = list.map(function(t) {
+            var coords = t.pts.map(function(p) {
+                return [Number(_fixed(p.longitude, 7)), Number(_fixed(p.latitude, 7)), Number(_fixed(p.altitude, 1))]
+            })
+            if (coords.length === 1) coords.push(coords[0])     // a line needs two vertices
+            return { type: "Feature", properties: _exportTrackValues(t, info),
+                     geometry: { type: "LineString", coordinates: coords } }
+        })
+        return JSON.stringify({ type: "FeatureCollection", name: info.title, features: features }) + "\n"
+    }
+
+    // One row per fix; UTF-8 with a byte-order mark, so Excel shows accented names correctly
+    function _csvTracks(list, info) {
+        var tag = _tagValue(info.tag), lines = [], cols = null
+        list.forEach(function(t) {
+            t.pts.forEach(function(p) {
+                var v = { latitude: Number(_fixed(p.latitude, 7)), longitude: Number(_fixed(p.longitude, 7)) }
+                var f = _fixValues(p, info.lookup, info.at)
+                for (var key in f) v[key] = f[key]
+                if (tag !== null) v[cfg.incidentRefField] = tag
+                if (cols === null) {
+                    cols = Object.keys(v)
+                    lines.push(cols.map(_csvCell).join(","))
+                }
+                lines.push(cols.map(function(c) { return _csvCell(v[c]) }).join(","))
+            })
+        })
+        return String.fromCharCode(0xFEFF) + lines.join("\r\n") + "\r\n"
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -4733,11 +5179,15 @@ Item {
         return fnames.indexOf("name") >= 0 ? "name" : ""
     }
 
-    // Fill fields by name; tagOverride (feature display value) beats cfg.sessionTag
+    // The session tag for cfg.incidentRefField, or null; tagOverride (feature display value) beats cfg.sessionTag
+    function _tagValue(tagOverride) {
+        var tagText = (tagOverride && tagOverride !== "") ? tagOverride : cfg.sessionTag
+        return (cfg.incidentRefEnabled && cfg.incidentRefField !== "" && tagText !== "") ? tagText : null
+    }
+
+    // Fill fields by name, and the session tag field
     function _setAttributes(feat, fnames, vals, tagOverride) {
-        var tagText  = (tagOverride && tagOverride !== "") ? tagOverride : cfg.sessionTag
-        var tagValue = (cfg.incidentRefEnabled && cfg.incidentRefField !== "" && tagText !== "")
-                       ? tagText : null
+        var tagValue = _tagValue(tagOverride)
         for (var i = 0; i < fnames.length; i++) {
             if (tagValue !== null && fnames[i] === cfg.incidentRefField)
                 feat.setAttribute(i, tagValue)

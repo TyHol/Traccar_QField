@@ -264,6 +264,7 @@ if not engine.rootObjects():
 root = engine.rootObjects()[0]
 ctx.setContextProperty("iface", root.property("ifaceObj"))
 ctx.setContextProperty("qgisProject", root.property("projectObj"))
+ctx.setContextProperty("platformUtilities", root.property("platformObj"))
 QTimer.singleShot(180000, lambda: (print("FAIL  timeout"), app.exit(3)))
 QMetaObject.invokeMethod(root, "startTests")
 rc = app.exec()

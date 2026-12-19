@@ -4,6 +4,18 @@ Summary of improvements made to `main.qml` for potential merge back into the mai
 
 ---
 
+# 0.9.0-beta1 (test build, branch export-tracks) — Export tracks to a file
+
+- **Save tracks → Export to a file…** Tapping *Save tracks* now offers *Save to <layer>* (as before) or
+  *Export to a file…*: tick the tracks you want (every device with fixes in the window, ticked as in the
+  device list), choose **GPX, KML, GeoJSON or CSV** (one row per fix) and a file name. The file is saved
+  in the project folder (`GPX/`, `KML/`, `Exports/` or the folder itself, as GPX Appender does); on
+  Android, **Share…** sends it to an app and **Save to folder…** puts a copy in a folder you pick. Files
+  use the layers' field names (plus `color` and the session tag). The file type is remembered. Needs an
+  open project — QField only lets plugins write in its folder.
+
+---
+
 # v0.8.0 — Works out of coverage, keeps every fix, tap a device for its card and track
 
 - **Auto-save catches up when the time window gets wider.** Each fix not yet in the positions layer is

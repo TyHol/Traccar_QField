@@ -5,6 +5,7 @@
 // Run via run_tests.py, which also provides a fake Traccar server.
 import QtQuick
 import QtQuick.Controls
+import org.qfield            // FileUtils: the files the plugin wrote
 
 ApplicationWindow {
     id: root
@@ -17,8 +18,18 @@ ApplicationWindow {
     property var  toasts: []
     function displayToast(msg) { toasts.push(String(msg)); console.log("TOAST " + msg) }
 
-    property alias ifaceObj:   ifaceStub
-    property alias projectObj: projectStub
+    property alias ifaceObj:    ifaceStub
+    property alias projectObj:  projectStub
+    property alias platformObj: platformStub
+
+    QtObject {                                          // QField's platformUtilities (Android: share, save to folder)
+        id: platformStub
+        property int capabilities: 16 | 32              // CustomExport | CustomSend
+        property var sent: []
+        property var exported: []
+        function sendDatasetTo(path) { sent.push(path) }
+        function exportDatasetTo(path) { exported.push(path) }
+    }
 
     Row { id: toolbarRow }
     Row { id: canvasActionsRow }                        // QField's long-press map menu toolbar
@@ -82,6 +93,7 @@ ApplicationWindow {
         id: projectStub
         property var layers: []
         property var crs: ({ authid: "EPSG:2157", isGeographic: false })   // ITM (faked in GeometryUtils)
+        property string homePath: "/tmp/project"
         function mapLayersByName(n) { return layers.filter(function(l) { return l.name === n }) }
         function layersMap() {
             var m = {}
@@ -1616,6 +1628,125 @@ ApplicationWindow {
             cfg.tracksLayerName = "trk2D"; cfg.trackMode = 0
             plugin.saveTracks()
             check("saved track tagged INC-7", lastOf(L.trk2D).attribute("tag") === "INC-7", lastOf(L.trk2D).attribute("tag"))
+            // ── Save tracks → Export to a file (the session tag stays on: files carry it too) ──
+            cfg.useDisplayAsTag = false; cfg.sessionTag = "X"
+            cfg.windowMinutes = 4320
+            plugin.setAllShown(true)
+            plugin.setDeviceShown("2", false)       // unticked in the list → unticked in Export
+            plugin.reloadWindow()
+            waitFor("3-day load", function() { return !plugin.loading })
+        },
+        function() {
+            L.wideW = root.width
+            L.font = root.font.pixelSize
+            root.width = 360
+            root.font.pixelSize = 17                // phone
+            toolbarRow.children[0].clicked()
+            sleep(400)
+        },
+        function() {
+            var btn = childByName(opened()[0].contentItem, "saveTracksButton"), menu = null
+            btn.clicked()
+            for (var i = 0; i < btn.data.length; i++) if (btn.data[i].itemAt !== undefined) menu = btn.data[i]
+            check("Save tracks: save to the tracks layer, or export to a file",
+                  menu && menu.visible && menu.count === 2 && menu.itemAt(0).text === "Save to trk2D"
+                  && menu.itemAt(1).text === "Export to a file…", menu ? menu.count + " " + menu.itemAt(0).text : "no menu")
+            menu.itemAt(1).triggered()
+            menu.close()
+            sleep(400)
+        },
+        function() {
+            var d = opened().filter(function(o) { return o.nTicked !== undefined })[0]
+            var rows = d ? d.rows.map(function(r) { return r.name + (r.checked ? "+" : "-") }) : []
+            check("Export: the window's tracks, ticked as in the device list (Spare: no fixes, not listed)",
+                  d && rows.indexOf("Phone A+") >= 0 && rows.indexOf("Van 3-") >= 0 && rows.join().indexOf("Spare") < 0
+                  && d.rows.every(function(r) { return devTrack(r.id).length > 0 }) && opened().length === 1, rows.join())
+            var bad = overflowing(d)
+            check("phone width: Export fits", bad.length === 0, bad.join(" | "))
+            shot(d.contentChildren[0], "phone_export")
+            root.width = L.wideW
+            root.font.pixelSize = L.font
+            var nameF = childByName(d.contentItem, "exportNameField"), combo = childByName(d.contentItem, "exportFormatCombo")
+            check("file name: tag + the window's end", /^X_tracks_\d{4}-\d\d-\d\d_\d{4}$/.test(nameF.text), nameF.text)
+            var nA = devTrack(1).length
+
+            nameF.text = "my:tracks.gpx"
+            combo.currentIndex = 0
+            d.setTicked("", false)
+            d.setTicked("1", true)
+            plugin.exportTracks("save")
+            var gpx = FileUtils.written["/tmp/project/GPX/my_tracks.gpx"] || ""
+            check("GPX → <project>/GPX/, name cleaned: only the ticked track, every fix with altitude and time",
+                  gpx.indexOf('<gpx version="1.1"') > 0 && (gpx.match(/<trkpt /g) || []).length === nA
+                  && gpx.indexOf("<name>Phone A</name>") > 0 && gpx.indexOf("Van 3") < 0
+                  && /<trkpt lat="53\.\d+" lon="-6\.\d+"><ele>\d+(\.\d)?<\/ele><time>[^<]+Z<\/time><\/trkpt>/.test(gpx)
+                  && gpx.indexOf("<keywords>X</keywords>") > 0, gpx.substr(0, 400))
+            check("Export says where the file went", d.status.indexOf("/tmp/project/GPX/my_tracks.gpx") >= 0, d.status)
+
+            d.setTicked("", true)
+            var nT = d.rows.length
+            FileUtils.refuse = ["/tmp/project/KML/"]
+            combo.currentIndex = 1
+            plugin.exportTracks("save")
+            FileUtils.refuse = []
+            var kml = FileUtils.written["/tmp/project/my_tracks.kml"] || ""
+            check("KML: no KML/ folder → the project folder; a placemark per track, in its colour, with its fields",
+                  (kml.match(/<Placemark>/g) || []).length === nT && kml.indexOf("<color>ffff6611</color>") > 0
+                  && kml.indexOf('<Data name="device_id"><value>2</value></Data>') > 0
+                  && kml.indexOf('<Data name="tag"><value>X</value></Data>') > 0, kml.substr(0, 400))
+
+            combo.currentIndex = 2
+            plugin.exportTracks("folder")
+            var gj = JSON.parse(FileUtils.written["/tmp/project/my_tracks.geojson"] || "{}")
+            var fa = (gj.features || []).filter(function(f) { return f.properties.name === "Phone A" })[0]
+            check("GeoJSON: a line per track with altitude, and the tracks layer's fields",
+                  gj.type === "FeatureCollection" && gj.features.length === nT && fa && fa.geometry.type === "LineString"
+                  && fa.geometry.coordinates.length === nA && fa.geometry.coordinates[0].length === 3
+                  && fa.properties.device_id === 1 && fa.properties.n_points === nA && /Z$/.test(fa.properties.start_time)
+                  && fa.properties.tag === "X" && fa.properties.color === "#1166FF",
+                  JSON.stringify(fa ? fa.properties : gj).substr(0, 300))
+            check("Save to folder… hands the file to Android's folder picker",
+                  platformStub.exported[platformStub.exported.length - 1] === "/tmp/project/my_tracks.geojson",
+                  platformStub.exported.join())
+
+            combo.currentIndex = 3
+            plugin.exportTracks("send")
+            var csv = FileUtils.written["/tmp/project/Exports/my_tracks.csv"] || ""
+            var lines = csv.split("\r\n").filter(function(l) { return l !== "" })
+            var nAll = d.rows.reduce(function(s, r) { return s + devTrack(r.id).length }, 0)
+            check("CSV → Exports/: byte-order mark, a header, then one row per fix of every ticked track",
+                  csv.charCodeAt(0) === 0xFEFF && lines[0].indexOf("latitude,longitude,device_id,name,") === 1
+                  && lines[0].indexOf(",fix_time,") > 0 && lines[0].split(",").pop() === "tag" && lines.length === nAll + 1,
+                  lines[0] + " / " + lines.length + " vs " + nAll)
+            check("Share… hands the file to the share sheet",
+                  platformStub.sent[platformStub.sent.length - 1] === "/tmp/project/Exports/my_tracks.csv", platformStub.sent.join())
+            check("file type remembered", cfg.exportFormat === 3, cfg.exportFormat)
+
+            d.setTicked("", false)
+            plugin.exportTracks("save")
+            check("nothing ticked: no file, a hint", d.nTicked === 0 && d.status === "Tick at least one track.", d.status)
+            check("numbers never in exponent form", plugin._fixed(1.2e-7, 7) === "0.0000001"
+                  && plugin._fixed(-6.3289000000000004, 7) === "-6.3289" && plugin._fixed(90, 1) === "90",
+                  plugin._fixed(1.2e-7, 7) + " " + plugin._fixed(-6.3289000000000004, 7))
+            check("XML text escaped", plugin._xml('a<b & "c"') === "a&lt;b &amp; &quot;c&quot;")
+            var one = plugin._geoJsonTracks([{ id: "1", pts: [devTrack(1)[0]] }],
+                                            { fromIso: "", toIso: "", lookup: plugin.deviceInfo, tag: "", title: "t", at: "" })
+            check("a one-fix track is still a line", JSON.parse(one).features[0].geometry.coordinates.length === 2)
+            projectStub.homePath = ""
+            d.setTicked("", true)
+            plugin.exportTracks("save")
+            check("no project open: no file, says to open one", d.status.indexOf("Open a project first") === 0, d.status)
+            d.close()
+            plugin.openTrackExport()
+            check("no project open: Export doesn't open again, a toast says why",       // (and the next step: not open)
+                  root.toasts[root.toasts.length - 1].indexOf("Open a project first") === 0, root.toasts[root.toasts.length - 1])
+            projectStub.homePath = "/tmp/project"
+            sleep(400)
+        },
+        function() {
+            check("closing Export goes back to the main window", opened().length === 1 && opened()[0].nTicked === undefined)
+            opened().forEach(function(o) { o.close() })
+            plugin.setDeviceShown("2", true)
             cfg.incidentRefEnabled = false
             // ── Live with a moving window: timer polls by itself ──
             cfg.windowMinutes = 60

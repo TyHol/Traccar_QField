@@ -9,6 +9,7 @@ A [QField](https://qfield.org) plugin that shows your [Traccar](https://www.trac
 - **One time window for everything** — *Last 15 minutes … Last 3 months*, custom dates, or the start/end of a feature such as an incident. The tracks on the map are the fixes inside the window, and the Save buttons save exactly that.
 - **Live map overlay** — markers, name labels, GPS-accuracy circles and tracks, refreshed every few seconds. Nothing is written to your project until you tap Save.
 - **Two layers, saved on demand** — positions and tracks, into any point / line layers you choose.
+- **Export tracks to a file** — GPX, KML, GeoJSON or CSV, then share it (email, WhatsApp, Drive …) or save a copy to a folder on the phone.
 - **Geofences** — Traccar's areas, lines and circles on the map in their own colours; show / hide, recolour or delete them.
 - **Add to Traccar from the field** — tap the map to send a point (device), an area, a line or a circle, or send a layer's features.
 - **QFieldCloud-safe** — saves wait while a cloud sync is running, then go ahead.
@@ -62,7 +63,7 @@ Each device in the list shows how many fixes it has in the window and their time
 - **Geofences** — Traccar's geofences, each in its own colour (never grey). Untick one to hide it (remembered); tap its colour to change it (saved in Traccar); the pencil edits it with the same form as Add; the target centres the map on it; the bin deletes it from Traccar after asking. *Geofences* under Show switches them all off.
 - **Devices / Geofences tabs** — **⋮** on each tab chooses which details its list shows (fixes and time span, speed, battery, location · type, made in, speed limit, description).
 - **Add** — *Point*: tap the map (or *My location*) and give a name; a new name adds a device in Traccar (with its identifier, category, group, phone, model and contact if you fill them in), an existing device's name moves it there. *Area* / *Line*: tap each corner, then *Done*. *Circle*: tap the centre, choose a radius. Or **long-press the map** (right-click on a computer) and tap the Traccar Live button in QField's map menu to send a point or circle — or start an area or line — at that spot. *From layer…*: send a layer's features (all or one), named — and described — from fields. Geofences get a description, speed limit, corridor width (lines), calendar and the colour you pick; one sent before with the same name is replaced. Points added this way have a bin in the device list. The QGIS plugin has the same tools and form.
-- **Save positions** / **Save tracks** — the line underneath shows where they go; tap it to change.
+- **Save positions** / **Save tracks** — the line underneath shows where they go; tap it to change. *Save tracks* asks first: **Save to *layer*** or **Export to a file…** (see [Exporting tracks](#exporting-tracks)).
 
 ### Saving
 | Button | Option (Settings (cog) → Layers) | Adds |
@@ -76,6 +77,29 @@ Each device in the list shows how many fixes it has in the window and their time
 **Save automatically** (Settings → Layers) saves after every refresh and Live update — only what's new: each device's fixes not yet in the layer (latest or every fix; a wider time window saves the earlier ones too, and nothing is saved twice), its track kept to the most recent one, and geofences that changed. It waits for QFieldCloud syncs like Save. `traccar_template.gpkg` now has all four layers.
 
 Tracks carry altitude as Z and the fix time as M when the layer has them; plain 2D layers work too.
+
+### Exporting tracks
+**Save tracks → Export to a file…** writes the tracks to a file instead of a layer (nothing is written to your layers):
+
+1. Tick the tracks to export — every device with fixes in the time window is listed, ticked as in the device list (*All* / *None* at the top).
+2. Choose the **File type** (remembered):
+
+   | Type | Contains |
+   |---|---|
+   | GPX | one track per device, each fix with its time and altitude — for GPS apps and devices |
+   | KML | one line per device in its colour, with the track's fields — for Google Earth |
+   | GeoJSON | one line per device (with altitude) and the track's fields — for QGIS and web maps |
+   | CSV | one row per fix: `latitude`, `longitude` and the positions layer's fields — for Excel, Google Sheets, QGIS (UTF-8 with a byte-order mark, so Excel shows accented names correctly) |
+
+   Files use the same field names as the layers (below), plus `color`, and the session tag if one is set — so an export can be imported back into the layers (e.g. with GPX Appender). All are in WGS 84.
+3. Check the **File name** (it starts as `tracks_` + the window's end date and time, after the tag if there is one).
+4. Tap a button. Each one first saves the file in the project folder — `GPX/`, `KML/`, `Exports/` (CSV) or the project folder itself (GeoJSON), made if needed — then:
+   - **Save to project** — stops there.
+   - **Share…** (Android) — opens the share sheet: email, WhatsApp, Drive, Quick Share …
+   - **Save to folder…** (Android) — opens the folder picker and puts a copy in the folder you choose. Android does not allow the top level of Download, so pick or make a folder inside it (e.g. `Download/GPX`), then **Allow** access.
+   - **Copy to folder…** (computer) — asks for a folder and puts a copy there.
+
+QField only lets plugins write inside the open project's folder, so a project must be open. If you open the share sheet or folder picker by mistake, press Back — the file stays in the project folder.
 
 ### Fields
 Fields are filled **by name** — whichever of these your layer has; others are left alone.
