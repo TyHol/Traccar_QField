@@ -252,6 +252,23 @@ class Finger(QObject):
         QTest.touchEvent(win, Finger.device).press(0, QPoint(x, y)).commit()
         QTest.touchEvent(win, Finger.device).release(0, QPoint(x, y)).commit()
 
+    @Slot(int, int, int, int)
+    def drag(self, x1, y1, x2, y2):
+        """A finger drag from (x1, y1) to (x2, y2): ten moves 20 ms apart (moves with no time between
+        them never start a DragHandler), sent from timers so the test carries on. Done after 0.25 s."""
+        win = engine.rootObjects()[0]
+        if Finger.device is None:
+            Finger.device = QTest.createTouchDevice()
+
+        def move(i):
+            QTest.touchEvent(win, Finger.device).move(0, QPoint(x1 + (x2 - x1) * i // 10,
+                                                                y1 + (y2 - y1) * i // 10)).commit()
+
+        QTest.touchEvent(win, Finger.device).press(0, QPoint(x1, y1)).commit()
+        for i in range(1, 11):
+            QTimer.singleShot(20 * i, lambda i=i: move(i))
+        QTimer.singleShot(230, lambda: QTest.touchEvent(win, Finger.device).release(0, QPoint(x2, y2)).commit())
+
 
 finger = Finger()
 ctx.setContextProperty("finger", finger)

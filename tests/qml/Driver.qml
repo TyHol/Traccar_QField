@@ -57,6 +57,25 @@ ApplicationWindow {
             function screenToCoordinate(p) { return { x: (p.x + pan) / 20000 - 6.35, y: 53.38 - p.y / 20000 } }
             function setCenter(pt, handleMargins) { lastCenter = pt }
         }
+        // As QField does (from 3.7.2): a tap on the map goes to the plugins' point handlers before
+        // QField identifies features there, finger taps too. A press a MouseArea above takes never
+        // reaches the map.
+        TapHandler {
+            grabPermissions: PointerHandler.CanTakeOverFromHandlersOfDifferentType
+                             | PointerHandler.ApprovesTakeOverByHandlersOfDifferentType
+            onTapped: (eventPoint) => pointHandler.clicked(eventPoint.position, "touch")
+        }
+        // As QField (MapCanvas.qml, mainDragHandler): drag the map to pan it (east-west only here). Like
+        // QField's, it can't take a drag over from an item, so a drag that starts on a MouseArea never pans.
+        DragHandler {
+            target: null
+            grabPermissions: PointerHandler.CanTakeOverFromHandlersOfDifferentType
+                             | PointerHandler.ApprovesTakeOverByHandlersOfDifferentType
+            dragThreshold: 5
+            property real startPan: 0
+            onActiveChanged: if (active) startPan = canvas.mapSettings.pan
+            onTranslationChanged: if (active) canvas.mapSettings.pan = startPan - translation.x
+        }
     }
 
     QtObject {
@@ -64,6 +83,11 @@ ApplicationWindow {
         property var handlers: ({})
         function registerHandler(name, fn) { handlers[name] = fn }
         function deregisterHandler(name) { delete handlers[name] }
+        function clicked(point, type) {                 // true: a handler took the tap
+            for (var name in handlers)
+                if (handlers[name](point, type, "clicked")) return true
+            return false
+        }
     }
 
     QtObject { id: cloud; property int state: 0 }       // QfCloudConnection: 0 Idle, 1 Busy
@@ -537,7 +561,7 @@ ApplicationWindow {
             waitFor("geofences load", function() { return plugin.geofences.length === 2 })
         },
         function() {
-            // ── All tracks off: only the tapped device's track (a finger tap; QField 3.x doesn't pass it on) ──
+            // ── All tracks off: only the tapped device's track (finger taps, which QField passes to the point handler) ──
             L.card = childByName(canvas, "deviceCard")
             L.lines = function() { return trackLines().length }
             L.phoneAt = function() {
@@ -552,9 +576,21 @@ ApplicationWindow {
                   L.lines())
             cfg.showTrails = false
             canvas.mapSettings.pan = L.phoneAt().x - 300    // Phone A in the middle of the map
-            L.saveHandler = pointHandler.handlers["traccarlive"]
-            delete pointHandler.handlers["traccarlive"]
+            L.handler = pointHandler.handlers["traccarlive"]
             sleep(500)                                      // dialogs finish closing
+        },
+        function() {
+            // a drag that starts on a device's marker: the map pans, and the device isn't selected
+            L.panBefore = canvas.mapSettings.pan
+            var p = L.phoneAt(), q = canvas.mapToItem(root.contentItem, p.x, p.y)
+            finger.drag(Math.round(q.x), Math.round(q.y), Math.round(q.x) - 120, Math.round(q.y))
+            sleep(500)
+        },
+        function() {
+            check("a drag that starts on a device's marker pans the map", canvas.mapSettings.pan - L.panBefore >= 100
+                  && plugin.selectedId === "", canvas.mapSettings.pan - L.panBefore)
+            canvas.mapSettings.pan = L.panBefore
+            sleep(100)
         },
         function() {
             check("All tracks off, nothing tapped: no tracks", L.lines() === 0, L.lines())
@@ -580,10 +616,10 @@ ApplicationWindow {
         },
         function() {
             check("a Live update keeps it selected", plugin.selectedId === "1" && L.lines() === 1 && L.card.visible)
-            // the same tap reported by QField too (QField 4): counts once
+            // the same tap reported a second time: counts once
             plugin.lastDeviceTap = Date.now()
-            L.saveHandler(L.phoneAt(), null, "clicked")
-            check("one tap reported twice (QField and the plugin) counts once", plugin.selectedId === "1")
+            L.handler(L.phoneAt(), null, "clicked")
+            check("one tap reported twice counts once", plugin.selectedId === "1")
             sleep(500)
         },
         function() { L.tapPhone(); sleep(500) },
@@ -632,8 +668,8 @@ ApplicationWindow {
         function() {
             check("tap another device: switches to it", L.wasOpen && plugin.selectedId === "2"
                   && plugin.selectedDevice.name === "Van 3", plugin.selectedId)
-            // the same tap away reported by QField too (QField 4, mouse): not handled, so QField still identifies
-            var hit = L.saveHandler(Qt.point(120, 420), null, "clicked")
+            // a tap away: not handled, so QField still identifies there
+            var hit = L.handler(Qt.point(120, 420), null, "clicked")
             check("QField reports the tap away: deselects, and QField still gets the tap", hit === false
                   && plugin.selectedId === "", plugin.selectedId)
             plugin._rebuildAll()
@@ -653,7 +689,35 @@ ApplicationWindow {
             plugin.selectedId = ""
             plugin.saveTracks()
             check("saving doesn't depend on All tracks", L.trkZM._committed.length > n1)
-            pointHandler.handlers["traccarlive"] = L.saveHandler
+            // ── QField before 3.7.2: plugins can't find its point handler, so the plugin's own
+            //    MouseAreas and TapHandler take the taps ──
+            delete pointHandler.handlers["traccarlive"]
+            plugin.pointHandler = null
+            sleep(500)                                      // a tap within 0.4 s of the last counts as the same one
+        },
+        function() { L.tapPhone(); sleep(500) },
+        function() {
+            check("older QField: a finger tap on a device selects it", plugin.selectedId === "1" && L.card.visible,
+                  plugin.selectedId)
+            var q = L.card.mapToItem(root.contentItem, L.card.width / 2, L.card.height / 2)
+            finger.tap(Math.round(q.x), Math.round(q.y))
+            sleep(500)
+        },
+        function() {
+            check("older QField: tap the card: it closes", plugin.selectedId === "" && !L.card.visible)
+            L.tapPhone()
+            sleep(500)
+        },
+        function() {
+            L.wasOpen = plugin.selectedId === "1"
+            L.mapTap(120, 420)
+            sleep(500)
+        },
+        function() {
+            check("older QField: tap away from it: the card goes", L.wasOpen && plugin.selectedId === ""
+                  && !L.card.visible)
+            plugin.pointHandler = pointHandler
+            pointHandler.handlers["traccarlive"] = L.handler
             cfg.showTrails = true
             check("All tracks on again: the track shows", L.lines() === 1)
             canvas.mapSettings.pan = 0
@@ -839,31 +903,42 @@ ApplicationWindow {
             waitFor("circle sent", function() { return saved("Base") })
         },
         function() {
-            // ── on a phone: Add here at the crosshair; a finger tap without QField's point handler ──
+            // ── on a phone: Add here at the crosshair; finger taps, with and without QField's point handler ──
             plugin.startDraw("area")
             plugin.addDrawPoint(plugin.mapCentreLonLat())
             var c = plugin.drawPts[0]
             check("Add corner: the map centre (crosshair)", c && Math.abs(c.lon + 6.335) < 1e-9
                   && Math.abs(c.lat - 53.3675) < 1e-9, JSON.stringify(c))
             plugin._drawTap(Qt.point(100, 100)); plugin._drawTap(Qt.point(101, 99))
-            check("one tap reported twice (QField and the plugin) adds one corner", plugin.drawPts.length === 2,
+            check("the same tap reported twice adds one corner", plugin.drawPts.length === 2,
                   plugin.drawPts.length)
             sleep(500)                                      // the main window finishes closing
         },
         function() {
             check("no dialog left over the map while adding", opened().length === 0)
-            L.saveHandler = pointHandler.handlers["traccarlive"]
-            delete pointHandler.handlers["traccarlive"]    // as QField 3.x: finger taps never reach plugins
             var sp = canvas.mapToItem(root.contentItem, 200, 300)
             finger.tap(Math.round(sp.x), Math.round(sp.y))
             sleep(300)
         },
         function() {
-            pointHandler.handlers["traccarlive"] = L.saveHandler
             var c = plugin.drawPts[2]
-            check("finger tap on the map adds a corner even when QField doesn't pass taps on",
+            check("a finger tap on the map adds one corner, through QField's point handler",
                   plugin.drawPts.length === 3 && c && Math.abs(c.lon - (200 / 20000 - 6.35)) < 1e-6
                   && Math.abs(c.lat - (53.38 - 300 / 20000)) < 1e-6, JSON.stringify(plugin.drawPts))
+            L.handler = pointHandler.handlers["traccarlive"]
+            delete pointHandler.handlers["traccarlive"]    // QField before 3.7.2: no point handler for plugins
+            plugin.pointHandler = null
+            var sp = canvas.mapToItem(root.contentItem, 240, 320)
+            finger.tap(Math.round(sp.x), Math.round(sp.y))
+            sleep(300)
+        },
+        function() {
+            plugin.pointHandler = pointHandler
+            pointHandler.handlers["traccarlive"] = L.handler
+            var c = plugin.drawPts[3]
+            check("older QField: a finger tap adds the corner (the plugin's own TapHandler)",
+                  plugin.drawPts.length === 4 && c && Math.abs(c.lon - (240 / 20000 - 6.35)) < 1e-6
+                  && Math.abs(c.lat - (53.38 - 320 / 20000)) < 1e-6, JSON.stringify(plugin.drawPts))
             plugin.cancelDraw()
             sleep(100)
         },
