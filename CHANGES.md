@@ -4,7 +4,7 @@ Summary of improvements made to `main.qml` for potential merge back into the mai
 
 ---
 
-# 0.9.0-beta1 (test build, branch export-tracks) — Export tracks to a file
+# 0.9.0 — Export tracks to a file
 
 - **Save tracks → Export to a file…** Tapping *Save tracks* now offers *Save to <layer>* (as before) or
   *Export to a file…*: tick the tracks you want (every device with fixes in the window, ticked as in the
