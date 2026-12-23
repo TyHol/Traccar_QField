@@ -763,12 +763,12 @@ Item {
             }
         }
 
-        // ── While adding, or with a device selected (a tap away from it deselects it): catch map
-        //    taps here too. Before QField 4.0 a finger tap never reached plugins (only mouse /
-        //    stylus clicks did, from 3.6). A passive tap handler doesn't stop the map panning or
-        //    zooming; _drawTap() and _tapAway() ignore the second report of a tap QField also passed on.
+        // ── QField without the point handler (before 3.7) only: while adding, or with a device
+        //    selected (a tap away from it deselects it), catch map taps here. Passive, so it
+        //    doesn't stop the map panning or zooming. With the point handler, _onMapTap() gets
+        //    every tap, finger taps too, and this would only report each one a second time.
         TapHandler {
-            enabled: plugin.drawMode !== "" || plugin.selectedId !== ""
+            enabled: !plugin.pointHandler && (plugin.drawMode !== "" || plugin.selectedId !== "")
             onTapped: (eventPoint) => plugin.drawMode !== "" ? plugin._drawTap(eventPoint.position)
                                                              : plugin._tapAway(eventPoint.position)
         }
@@ -957,12 +957,13 @@ Item {
                     }
                 }
 
-                // Before QField 4.0 a finger tap on the map never reaches plugins, so catch it here.
-                // Not while adding: that tap is for the point / corner.
+                // QField without the point handler (before 3.7) only: there _onMapTap() never hears
+                // of a tap. A MouseArea takes every press, so with the point handler it would stop a
+                // pan that starts on a marker. Not while adding: that tap is for the point / corner.
                 MouseArea {
                     x: -24; y: -24
                     width: 48; height: 48
-                    enabled: plugin.drawMode === ""
+                    enabled: !plugin.pointHandler && plugin.drawMode === ""
                     onClicked: plugin.tapDevice(marker.d.id)
                 }
             }
@@ -1017,7 +1018,9 @@ Item {
                     wrapMode:       Text.WordWrap
                 }
             }
-            MouseArea { anchors.fill: parent; onClicked: plugin.closeCard() }    // tap the card: close it
+            // tap the card: close it (QField without the point handler only: else _onMapTap() does,
+            // and the map pans under the card)
+            MouseArea { anchors.fill: parent; enabled: !plugin.pointHandler; onClicked: plugin.closeCard() }
             Timer {
                 interval: 10000; repeat: true
                 running: card.visible
@@ -1038,7 +1041,7 @@ Item {
         return null
     }
 
-    // One tap can be reported twice, by QField and by our own MouseArea: true for the first only
+    // In case one tap is reported twice: true for the first only
     property double lastDeviceTap: 0
     function _firstReport() {
         var now = Date.now(), first = now - plugin.lastDeviceTap >= 400
@@ -1059,11 +1062,15 @@ Item {
         return ""
     }
 
+    // Is this spot on the screen on the device card?
+    function _onCard(point) {
+        return card.visible && point.x >= card.x && point.x <= card.x + card.width
+               && point.y >= card.y && point.y <= card.y + card.height
+    }
+
     // A tap on the map away from the devices and the card: deselect
     function _tapAway(point) {
-        var onCard = card.visible && point.x >= card.x && point.x <= card.x + card.width
-                     && point.y >= card.y && point.y <= card.y + card.height
-        if (plugin.selectedId !== "" && !onCard && _deviceAt(point) === "") closeCard()
+        if (plugin.selectedId !== "" && !_onCard(point) && _deviceAt(point) === "") closeCard()
     }
 
     // Tap a device: select it; tap it again: deselect
@@ -1206,12 +1213,15 @@ Item {
         _setHidden(ids)
     }
 
+    // A tap on the map, from QField's point handler. True = handled, so QField doesn't identify
+    // features there too. A tap anywhere else closes the card, and QField carries on as usual.
     function _onMapTap(point) {
         if (plugin.drawMode !== "") { _drawTap(point); return true }
         var id = _deviceAt(point)
-        if (id === "") { _tapAway(point); return false }
-        tapDevice(id)
-        return true
+        if (id !== "") { tapDevice(id); return true }
+        if (_onCard(point)) { closeCard(); return true }        // tap the card: close it
+        _tapAway(point)
+        return false
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -1698,7 +1708,7 @@ Item {
         return { lon: ll.x, lat: ll.y }
     }
 
-    // A tap while adding (from QField's point handler and / or our own TapHandler):
+    // A tap while adding (from QField's point handler, or our own TapHandler on older QField):
     // the same tap reported twice within 0.4 s and 20 px counts once.
     property var lastDrawTap: ({ t: 0, x: -1e9, y: -1e9 })
     function _drawTap(point) {
