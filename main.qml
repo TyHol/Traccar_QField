@@ -763,7 +763,7 @@ Item {
             }
         }
 
-        // ── QField without the point handler (before 3.7) only: while adding, or with a device
+        // ── QField without the point handler (before 3.7.2) only: while adding, or with a device
         //    selected (a tap away from it deselects it), catch map taps here. Passive, so it
         //    doesn't stop the map panning or zooming. With the point handler, _onMapTap() gets
         //    every tap, finger taps too, and this would only report each one a second time.
@@ -957,7 +957,7 @@ Item {
                     }
                 }
 
-                // QField without the point handler (before 3.7) only: there _onMapTap() never hears
+                // QField without the point handler (before 3.7.2) only: there _onMapTap() never hears
                 // of a tap. A MouseArea takes every press, so with the point handler it would stop a
                 // pan that starts on a marker. Not while adding: that tap is for the point / corner.
                 MouseArea {

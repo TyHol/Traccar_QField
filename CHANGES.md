@@ -4,6 +4,22 @@ Summary of improvements made to `main.qml` for potential merge back into the mai
 
 ---
 
+# 0.9.1 — Pan the map from a device's marker
+
+- **A drag that starts on a device's marker, or on its card, pans the map.** Before, the markers and the
+  card caught every press themselves, so the map didn't move. Taps on them now come through QField's point
+  handler, which hears only taps and leaves drags to the map; so do taps on the map while adding a point,
+  area, line or circle. Tapping a device, its card or the map away from them works as before. Suggested
+  by Mathieu Pellerin on the QField community forum.
+- **No more taps counted twice.** The plugin's own tap catcher and QField both reported a tap; when the
+  second report came late, a corner could be added twice or a device selected and closed again.
+- On QField before 3.7.2, which doesn't give plugins its point handler, the markers and the card still
+  catch taps themselves. (The 0.8.0 notes say finger taps never reached plugins before QField 4.0: they
+  do from 3.7.2.)
+- Tests: the test map pans like QField's, with a check that a drag from a marker pans it.
+
+---
+
 # 0.9.0 — Export tracks to a file
 
 - **Save tracks → Export to a file…** Tapping *Save tracks* now offers *Save to <layer>* (as before) or
